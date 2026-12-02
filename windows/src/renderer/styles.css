@@ -93,6 +93,24 @@ button { font-family: inherit; cursor: pointer; }
   display: flex; align-items: center; justify-content: center;
 }
 .video-wrap canvas { max-width: 100%; max-height: 100%; display: block; }
+.canvas-holder { position: relative; display: flex; max-width: 100%; max-height: 100%; line-height: 0; }
+.crop-overlay { position: absolute; inset: 0; pointer-events: none; }
+.crop-shade { position: absolute; background: rgba(8,8,12,0.55); }
+.crop-rect {
+  position: absolute; border: 1.5px solid var(--accent);
+  box-shadow: 0 0 0 1px rgba(0,0,0,0.4);
+  pointer-events: auto; cursor: move; touch-action: none;
+}
+.crop-rect .corner { position: absolute; width: 10px; height: 10px; border: 2px solid var(--accent); }
+.crop-rect .c-tl { top: -2px; left: -2px; border-right: 0; border-bottom: 0; }
+.crop-rect .c-tr { top: -2px; right: -2px; border-left: 0; border-bottom: 0; }
+.crop-rect .c-bl { bottom: -2px; left: -2px; border-right: 0; border-top: 0; }
+.crop-rect .c-br { bottom: -2px; right: -2px; border-left: 0; border-top: 0; }
+.crop-hint {
+  position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%);
+  font-size: 11px; color: #fff; background: rgba(0,0,0,0.5);
+  padding: 3px 9px; border-radius: 8px; white-space: nowrap; pointer-events: none;
+}
 .video-overlay-tl { position: absolute; top: 12px; left: 12px; display: flex; gap: 6px; }
 .video-overlay-tr { position: absolute; top: 12px; right: 12px; display: flex; gap: 6px; }
 .video-overlay-bl { position: absolute; bottom: 12px; left: 12px; display: flex; gap: 6px; }

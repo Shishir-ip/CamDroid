@@ -35,7 +35,10 @@ const P = {
   contrast: <><circle cx="12" cy="12" r="10" /><path d="M12 2v20" /><path d="M12 2a10 10 0 0 1 0 20z" fill="currentColor" stroke="none" opacity="0.35" /></>,
   thermo: <path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z" />,
   link: <><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></>,
-  battery: <><rect x="1" y="6" width="18" height="12" rx="2" /><path d="M23 10v4" /><path d="M5 10v4M9 10v4" /></>
+  battery: <><rect x="1" y="6" width="18" height="12" rx="2" /><path d="M23 10v4" /><path d="M5 10v4M9 10v4" /></>,
+  crop: <><path d="M6.13 1L6 16a2 2 0 0 0 2 2h15" /><path d="M1 6.13L16 6a2 2 0 0 1 2 2v15" /></>,
+  lock: <><rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></>,
+  move: <><polyline points="5 9 2 12 5 15" /><polyline points="9 5 12 2 15 5" /><polyline points="15 19 12 22 9 19" /><polyline points="19 9 22 12 19 15" /><line x1="2" y1="12" x2="22" y2="12" /><line x1="12" y1="2" x2="12" y2="22" /></>
 };
 
 export default function Icon({ name, size = 16, className }) {

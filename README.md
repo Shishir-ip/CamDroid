@@ -117,7 +117,7 @@ Yes — CamDroid is a free, open-source alternative to DroidCam, Iriun Webcam an
 Any app that accepts a webcam: Zoom, Microsoft Teams, Discord, Skype, OBS Studio, Chrome, Edge, Firefox, Windows Camera, and more. On Windows 11 it uses the native Media Foundation virtual-camera API; on Windows 10 a DirectShow filter covers legacy apps.
 
 **Does it work with the phone screen off / locked?**
-Yes. A foreground service with wake and Wi-Fi locks keeps the camera streaming, and the lock button turns the screen off for real (not a black overlay). OEM battery killers may still interfere — exempt CamDroid from battery optimization if your phone is aggressive.
+Yes. A camera-type foreground service with wake and Wi-Fi locks keeps the camera streaming, and the lock button turns the screen off for real (not a black overlay). If frames stall, CamDroid re-binds the camera automatically and resumes as soon as the screen wakes. On Realme / OPPO / OnePlus / vivo / Xiaomi phones the OEM battery policy can still freeze the camera with the screen off — open **Settings → Screen-off streaming** in the phone app, allow background running, enable **Auto-launch** for CamDroid, and lock it in the recent-apps screen.
 
 **Why does my phone get warm?**
 Continuous camera + JPEG encoding is CPU-heavy. Use **Minimal** or **Auto** latency mode, lower the resolution preset, and keep the phone plugged in. Encoding automatically pauses when no viewer is connected.
@@ -136,8 +136,9 @@ On a good 5 GHz Wi-Fi or USB connection, typically well under 150 ms end-to-end 
 | Problem | Fix |
 | --- | --- |
 | CamDroid not in the camera list | Enable it in the Output tab; approve the one-time UAC prompt (Windows 11); restart the target app |
-| Phone not discovered | Same Wi-Fi network? Allow the app through Windows Firewall; or use USB / manual IP |
+| Phone not discovered / "could not reach device" | Make sure the phone's Wi-Fi is on and on the same network; v1.3.0 re-announces automatically after network changes and retries with the last known address. Or use USB / manual IP |
 | Stream freezes when minimized | Fixed in v1.2.0 — update both apps |
+| Camera stops when phone locks | Fixed in v1.3.0 (camera foreground-service type on Android 10). On Realme/OPPO/vivo/Xiaomi also allow background running + Auto-launch (phone app → Settings → Screen-off streaming) |
 | Low fps / heat | Use Minimal or Auto mode; lower resolution; exempt from battery optimization |
 | SmartScreen warning on installer | The installer is unsigned — choose "More info → Run anyway" (verify the SHA-256 on the release page) |
 

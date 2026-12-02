@@ -33,6 +33,8 @@ const defaultSettings = {
   autoConnect: true,
   autoStart: false,
   lastDevice: null,
+  lastHost: null,
+  lastPort: null,
   vcam: { width: 1280, height: 720, fps: 30 }
 };
 

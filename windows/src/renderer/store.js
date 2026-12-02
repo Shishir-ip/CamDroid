@@ -23,6 +23,11 @@ export const DEFAULT_FX = {
   faceZoom: false,
   faceZoomLevel: 1.6, // 1..3
   faceSmooth: 60,     // 0..100
+  cropOn: false,
+  cropZoom: 1.5,      // 1..4
+  cropX: 0.5,         // normalized source-space center (GL y-up)
+  cropY: 0.5,
+  cropAspect: 'free', // free | 16:9 | 4:3 | 1:1
   vignette: 0,        // 0..1
   grain: 0,           // 0..1
   mirror: false,
@@ -60,4 +65,32 @@ export function applyPreset(name) {
   pipeline.adj = { ...DEFAULT_ADJ, ...p };
   if (p.vignette !== undefined) pipeline.fx = { ...pipeline.fx, vignette: p.vignette };
   return { adj: { ...pipeline.adj }, fx: { ...pipeline.fx } };
+}
+
+const CROP_ASPECTS = { '16:9': 16 / 9, '4:3': 4 / 3, '1:1': 1 };
+
+/**
+ * Crop region in source pixels for the current framing settings.
+ * At zoom 1 a fixed aspect gives the largest centered rectangle of that aspect;
+ * 'free' gives the whole frame. Higher zoom shrinks the region (pan & scan).
+ * Returns { w, h, cx, cy } with cx/cy the clamped normalized source center.
+ */
+export function cropRegion(srcW, srcH, fx) {
+  const z = Math.min(4, Math.max(1, fx.cropZoom || 1));
+  let w, h;
+  const a = CROP_ASPECTS[fx.cropAspect];
+  if (a) {
+    const srcA = srcW / srcH;
+    let maxW, maxH;
+    if (srcA > a) { maxH = srcH; maxW = srcH * a; }
+    else { maxW = srcW; maxH = srcW / a; }
+    w = maxW / z; h = maxH / z;
+  } else {
+    w = srcW / z; h = srcH / z;
+  }
+  const halfW = w / (2 * srcW);
+  const halfH = h / (2 * srcH);
+  const cx = Math.min(1 - halfW, Math.max(halfW, fx.cropX ?? 0.5));
+  const cy = Math.min(1 - halfH, Math.max(halfH, fx.cropY ?? 0.5));
+  return { w, h, cx, cy };
 }

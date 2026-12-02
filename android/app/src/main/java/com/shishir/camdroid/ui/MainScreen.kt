@@ -462,7 +462,16 @@ private fun LockSection() {
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         try {
-                            context.getSystemService(DevicePolicyManager::class.java).lockNow()
+                            if (CameraEngine.isRunning()) {
+                                // Reliable path: the foreground service verifies the
+                                // screen actually went off and retries if needed.
+                                context.startService(
+                                    Intent(context, CameraService::class.java)
+                                        .setAction(CameraService.ACTION_LOCK)
+                                )
+                            } else {
+                                context.getSystemService(DevicePolicyManager::class.java).lockNow()
+                            }
                         } catch (_: Exception) {}
                     },
                     modifier = Modifier.fillMaxWidth().height(52.dp),

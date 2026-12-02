@@ -6,10 +6,12 @@ import EffectsPanel from './components/EffectsPanel.jsx';
 import CameraPanel from './components/CameraPanel.jsx';
 import OutputPanel from './components/OutputPanel.jsx';
 import ConnectPanel from './components/ConnectPanel.jsx';
+import CropOverlay from './components/CropOverlay.jsx';
 import { GlPipeline } from './pipeline/gl.js';
-import { startStream, fetchInfo, sendSet } from './pipeline/mjpeg.js';
+import { startStream, fetchInfo, fetchInfoRetry, sendSet, lockPhone } from './pipeline/mjpeg.js';
 import { initVision, processFrame } from './pipeline/vision.js';
-import { pipeline, DEFAULT_ADJ, DEFAULT_FX, applyPreset } from './store.js';
+import { pipeline, DEFAULT_ADJ, DEFAULT_FX, applyPreset, cropRegion } from './store.js';
+import { computeFit, displayToSource, cropRectDisplay } from './pipeline/framing.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const TABS = [
@@ -39,11 +41,14 @@ export default function App() {
   const [autoStart, setAutoStart] = useState(false);
   const [toast, setToast] = useState(null);
   const [stats, setStats] = useState({ fps: 0, decodeMs: 0 });
+  const [canvasTick, setCanvasTick] = useState(0);
 
   const canvasRef = useRef(null);
   const wrapRef = useRef(null);
+  const holderRef = useRef(null);
   const glRef = useRef(null);
   const busyRef = useRef(false);
+  const connectingRef = useRef(false);
   const currentRef = useRef(null);
   const recorderRef = useRef(null);
   const chunksRef = useRef([]);
@@ -82,16 +87,20 @@ export default function App() {
   // ---------------------------------------------------------------- connection
 
   const connect = useCallback(async (device) => {
+    if (connectingRef.current) return;
+    connectingRef.current = true;
     setStatus('connecting');
     try {
-      const inf = await fetchInfo(device.host, device.port);
+      const inf = await fetchInfoRetry(device.host, device.port, 3);
       if (inf.app !== 'CamDroid') throw new Error('not CamDroid');
       setCurrent(device);
       setInfo(inf);
-      patchSettings({ lastDevice: device.id });
+      patchSettings({ lastDevice: device.id, lastHost: device.host, lastPort: device.port });
     } catch {
-      showToast('Could not reach that device');
+      showToast('Could not reach that device — retrying in the background');
       setStatus('scanning');
+    } finally {
+      connectingRef.current = false;
     }
   }, [showToast]);
 
@@ -107,6 +116,27 @@ export default function App() {
     const last = devices.find((d) => d.id === settings.lastDevice);
     connect(last || devices[0]);
   }, [devices, settings, current, connect]);
+
+  // Fast reconnect to the last known address without waiting for discovery.
+  // mDNS can be slow or blocked; the phone's HTTP server is usually still up.
+  const triedCachedRef = useRef(false);
+  useEffect(() => {
+    if (!settings || !settings.autoConnect || triedCachedRef.current) return;
+    if (!settings.lastHost || !settings.lastPort) return;
+    triedCachedRef.current = true;
+    const host = settings.lastHost, port = settings.lastPort;
+    (async () => {
+      try {
+        const inf = await fetchInfo(host, port, 3000);
+        if (inf.app !== 'CamDroid') return;
+        setCurrent((cur) => cur || {
+          id: `wifi:${host}:${port}`, name: inf.model || 'CamDroid phone',
+          host, port, transport: 'wifi'
+        });
+        setInfo(inf);
+      } catch {}
+    })();
+  }, [settings]);
 
   // ---------------------------------------------------------------- frame handling
 
@@ -127,8 +157,13 @@ export default function App() {
         // Virtual camera: push THIS frame immediately (frame-driven, no extra
         // timer delay). The canvas is the output buffer at source resolution.
         if (pipeline.vcamActive) {
-          const sw = Math.min(3840, bmp.width);
-          const sh = Math.min(2160, bmp.height);
+          let sw = bmp.width, sh = bmp.height;
+          if (pipeline.fx.cropOn) {
+            const r = cropRegion(bmp.width, bmp.height, pipeline.fx);
+            sw = Math.round(r.w); sh = Math.round(r.h);
+          }
+          sw = Math.min(3840, sw); sh = Math.min(2160, sh);
+          sw -= sw % 2; sh -= sh % 2;
           if (sw >= 64 && sh >= 64 && (canvas.width !== sw || canvas.height !== sh)) {
             canvas.width = sw;
             canvas.height = sh;
@@ -271,23 +306,37 @@ export default function App() {
     const canvas = canvasRef.current;
     if (!wrap || !canvas) return;
     const apply = () => {
+      const srcW = pipeline.stats.width || 1280;
+      const srcH = pipeline.stats.height || 720;
       if (pipeline.vcamActive) {
-        const sw = Math.min(3840, pipeline.stats.width || 1280);
-        const sh = Math.min(2160, pipeline.stats.height || 720);
-        canvas.width = sw;
-        canvas.height = sh;
+        let sw = srcW, sh = srcH;
+        if (pipeline.fx.cropOn) {
+          const r = cropRegion(srcW, srcH, pipeline.fx);
+          sw = Math.round(r.w); sh = Math.round(r.h);
+        }
+        sw = Math.min(3840, sw); sh = Math.min(2160, sh);
+        canvas.width = sw - (sw % 2);
+        canvas.height = sh - (sh % 2);
       } else {
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const r = wrap.getBoundingClientRect();
-        canvas.width = Math.max(320, Math.min(2560, Math.round(r.width * dpr)));
-        canvas.height = Math.max(180, Math.min(1440, Math.round(r.height * dpr)));
+        let tw = r.width, th = r.height;
+        if (pipeline.fx.cropOn && pipeline.stats.width) {
+          const reg = cropRegion(srcW, srcH, pipeline.fx);
+          const a = reg.w / reg.h;
+          if (r.width / r.height > a) { th = r.height; tw = r.height * a; }
+          else { tw = r.width; th = r.width / a; }
+        }
+        canvas.width = Math.max(320, Math.min(2560, Math.round(tw * dpr)));
+        canvas.height = Math.max(180, Math.min(1440, Math.round(th * dpr)));
       }
+      setCanvasTick((t) => t + 1);
     };
     apply();
     const ro = new ResizeObserver(apply);
     ro.observe(wrap);
     return () => ro.disconnect();
-  }, [vcam.active]);
+  }, [vcam.active, fx.cropOn, fx.cropAspect, fx.cropZoom]);
 
   // ---------------------------------------------------------------- state sync helpers
 
@@ -296,6 +345,9 @@ export default function App() {
     setAdjState({ ...pipeline.adj });
   };
   const setFx = (patch) => {
+    // Manual crop and auto face zoom both drive the framing — keep them exclusive.
+    if (patch.cropOn === true) patch = { ...patch, faceZoom: false };
+    if (patch.faceZoom === true) patch = { ...patch, cropOn: false };
     pipeline.fx = { ...pipeline.fx, ...patch };
     setFxState({ ...pipeline.fx });
   };
@@ -399,11 +451,32 @@ export default function App() {
   const onVideoClick = (e) => {
     const d = currentRef.current;
     if (!d || status !== 'live') return;
-    const rect = canvasRef.current.getBoundingClientRect();
-    const x = (e.clientX - rect.left) / rect.width;
-    const y = (e.clientY - rect.top) / rect.height;
+    if (pipeline.fx.cropOn) return; // dragging the crop window is the interaction here
+    const canvas = canvasRef.current;
+    const sw = pipeline.stats.width, sh = pipeline.stats.height;
+    if (!canvas || !sw) return;
+    const rect = canvas.getBoundingClientRect();
+    const nx = (e.clientX - rect.left) / rect.width;
+    const ny = (e.clientY - rect.top) / rect.height;
+    // Map the clicked display point to the streamed image (undo fit/rotation/
+    // face-zoom). The shader flips Y when sampling, so image y = 1 - sourceY.
+    const src = displayToSource(nx, ny, canvas.width, canvas.height, sw, sh, pipeline.fx);
+    const x = Math.min(1, Math.max(0, src[0]));
+    const y = Math.min(1, Math.max(0, 1 - src[1]));
     sendSet(d.host, d.port, { focus: { x, y } });
     showToast('Focusing…');
+  };
+
+  const onLockPhone = async () => {
+    const d = currentRef.current;
+    if (!d) { showToast('Connect your phone first'); return; }
+    if (info && !info.lockSupported) {
+      showToast('Enable lock control on the phone first (Settings)');
+      return;
+    }
+    const res = await lockPhone(d.host, d.port);
+    showToast(res.ok ? 'Locking phone screen — camera keeps streaming' : 'Could not lock the phone');
+    setTimeout(refreshInfo, 900);
   };
 
   const toggleTheme = () => {
@@ -456,21 +529,25 @@ export default function App() {
       <div className="main">
         <div className="stage">
           <div className="video-wrap" ref={wrapRef}>
-            <canvas ref={canvasRef} onClick={onVideoClick} />
-            {fx.grid && live && (
-              <div className="grid-overlay">
-                <div className="gl" style={{ left: '33.3%', top: 0, bottom: 0, width: 1 }} />
-                <div className="gl" style={{ left: '66.6%', top: 0, bottom: 0, width: 1 }} />
-                <div className="gl" style={{ top: '33.3%', left: 0, right: 0, height: 1 }} />
-                <div className="gl" style={{ top: '66.6%', left: 0, right: 0, height: 1 }} />
-              </div>
-            )}
+            <div className="canvas-holder" ref={holderRef}>
+              <canvas ref={canvasRef} onClick={onVideoClick} />
+              {fx.grid && live && (
+                <div className="grid-overlay">
+                  <div className="gl" style={{ left: '33.3%', top: 0, bottom: 0, width: 1 }} />
+                  <div className="gl" style={{ left: '66.6%', top: 0, bottom: 0, width: 1 }} />
+                  <div className="gl" style={{ top: '33.3%', left: 0, right: 0, height: 1 }} />
+                  <div className="gl" style={{ top: '66.6%', left: 0, right: 0, height: 1 }} />
+                </div>
+              )}
+              {live && <CropOverlay fx={fx} setFx={setFx} canvasRef={canvasRef} tick={canvasTick} />}
+            </div>
             {live && (
               <>
                 <div className="video-overlay-tl">
                   <span className="chip">{pipeline.stats.width}×{pipeline.stats.height}</span>
                   <span className="chip">{stats.fps} fps</span>
                   {fx.faceZoom && <span className="chip"><Icon name="face" size={12} />face zoom</span>}
+                  {fx.cropOn && <span className="chip"><Icon name="crop" size={12} />crop {fx.cropZoom.toFixed(1)}×</span>}
                   {fx.blurBg && <span className="chip"><Icon name="droplet" size={12} />blur</span>}
                 </div>
                 {recording && (
@@ -524,7 +601,7 @@ export default function App() {
               >
                 {tab === 'color' && <ColorPanel adj={adj} setAdj={setAdj} preset={preset} setPreset={setPreset} />}
                 {tab === 'effects' && <EffectsPanel fx={fx} setFx={setFx} />}
-                {tab === 'camera' && <CameraPanel device={current} info={info} refreshInfo={refreshInfo} />}
+                {tab === 'camera' && <CameraPanel device={current} info={info} refreshInfo={refreshInfo} onLock={onLockPhone} />}
                 {tab === 'output' && (
                   <OutputPanel
                     vcam={vcam} onVcamToggle={onVcamToggle}

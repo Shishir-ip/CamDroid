@@ -38,6 +38,15 @@ class StreamServer(private val engine: CameraEngine, port: Int) : NanoHTTPD(port
                     else cors(newFixedLengthResponse(Response.Status.OK, "image/jpeg", jpeg.inputStream(), jpeg.size.toLong()))
                 }
                 uri == "/info" -> cors(jsonResponse(engine.infoJson()))
+                uri == "/lock" && session.method == Method.POST -> {
+                    val handler = engine.lockHandler
+                    if (handler != null) {
+                        handler.invoke()
+                        cors(jsonResponse(JSONObject().put("ok", true)))
+                    } else {
+                        cors(jsonResponse(JSONObject().put("ok", false).put("error", "service not running")))
+                    }
+                }
                 uri == "/set" && session.method == Method.POST -> {
                     val files = HashMap<String, String>()
                     session.parseBody(files)

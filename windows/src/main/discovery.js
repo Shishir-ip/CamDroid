@@ -11,6 +11,7 @@ let bonjour = null;
 let browser = null;
 let emit = () => {};
 let timer = null;
+let probeTimer = null;
 const wifiDevices = new Map(); // key -> device
 const usbDevices = new Map(); // serial -> device
 let adbPathCache = null;
@@ -38,31 +39,70 @@ function push() {
 
 // ---------------------------------------------------------------- mDNS
 
+function svcAddress(svc) {
+  const addresses = svc.addresses || [];
+  return addresses.find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a)) || svc.host;
+}
+
+function upsertWifi(svc) {
+  const ipv4 = svcAddress(svc);
+  if (!ipv4) return;
+  const port = svc.port || PHONE_PORT;
+  const key = `${ipv4}:${port}`;
+  const prev = wifiDevices.get(key);
+  wifiDevices.set(key, {
+    id: `wifi:${key}`,
+    name: svc.name || (prev && prev.name) || 'CamDroid phone',
+    host: ipv4,
+    port,
+    transport: 'wifi',
+    lastSeen: Date.now()
+  });
+  push();
+}
+
 function startMdns() {
   try {
     bonjour = new Bonjour();
     browser = bonjour.find({ type: 'camdroid' });
-    browser.on('up', (svc) => {
-      const addresses = svc.addresses || [];
-      const ipv4 = addresses.find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a)) || svc.host;
-      if (!ipv4) return;
-      const key = `${ipv4}:${svc.port}`;
-      wifiDevices.set(key, {
-        id: `wifi:${key}`,
-        name: svc.name || 'CamDroid phone',
-        host: ipv4,
-        port: svc.port || PHONE_PORT,
-        transport: 'wifi'
-      });
-      push();
-    });
-    browser.on('down', (svc) => {
-      const addresses = svc.addresses || [];
-      const ipv4 = addresses.find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a)) || svc.host;
-      wifiDevices.delete(`${ipv4}:${svc.port}`);
-      push();
-    });
+    browser.on('up', upsertWifi);
+    // 'update' fires when the phone re-announces with a new IP / name.
+    browser.on('update', upsertWifi);
+    // Don't drop on 'down' — goodbye packets are often spurious and the phone
+    // may still be reachable. The probe below removes truly-gone devices.
   } catch {}
+}
+
+/** Probe a device's /info endpoint with a short timeout. */
+function probe(host, port, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    fetch(`http://${host}:${port}/info`, { signal: ctrl.signal })
+      .then((r) => r.json())
+      .then((j) => { clearTimeout(t); resolve(j && j.app === 'CamDroid' ? j : null); })
+      .catch(() => { clearTimeout(t); resolve(null); });
+  });
+}
+
+/**
+ * Keep Wi-Fi entries honest: refresh names, confirm reachability, and remove
+ * devices that have been unreachable for a while. This also recovers phones
+ * whose mDNS record went stale but whose HTTP server is still up.
+ */
+async function probeWifi() {
+  if (stopped) return;
+  const now = Date.now();
+  for (const [key, d] of [...wifiDevices.entries()]) {
+    const info = await probe(d.host, d.port);
+    if (stopped) return;
+    if (info) {
+      wifiDevices.set(key, { ...d, name: info.model || d.name, lastSeen: now });
+    } else if (now - (d.lastSeen || 0) > 20000) {
+      wifiDevices.delete(key);
+    }
+  }
+  push();
 }
 
 // ---------------------------------------------------------------- adb / USB
@@ -149,12 +189,16 @@ function start(emitFn) {
   startMdns();
   pollAdb();
   timer = setInterval(pollAdb, 3000);
+  probeWifi();
+  probeTimer = setInterval(probeWifi, 5000);
 }
 
 function stop() {
   stopped = true;
   if (timer) clearInterval(timer);
+  if (probeTimer) clearInterval(probeTimer);
   timer = null;
+  probeTimer = null;
   try { if (browser) browser.stop(); } catch {}
   try { if (bonjour) bonjour.destroy(); } catch {}
   bonjour = null;

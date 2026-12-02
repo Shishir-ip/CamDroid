@@ -1,6 +1,6 @@
-// Single-pass WebGL2 uber-shader: orientation + face-zoom crop + full color
-// suite + sharpness + masked background blur + vignette/grain.
-import { pipeline } from '../store.js';
+// Single-pass WebGL2 uber-shader: orientation + face-zoom / manual crop +
+// full color suite + sharpness + masked background blur + vignette/grain.
+import { pipeline, cropRegion } from '../store.js';
 
 const VERT = `#version 300 es
 in vec2 aPos;
@@ -19,7 +19,7 @@ uniform sampler2D uFrame;
 uniform sampler2D uMask;
 uniform vec2 uFit;
 uniform vec2 uCropCenter;
-uniform float uCropScale;
+uniform vec2 uCropScale;
 uniform float uMirror;
 uniform int uRotate;
 uniform vec2 uTexel;
@@ -260,28 +260,45 @@ export class GlPipeline {
     const fitX = Math.min(1, effAspect / dispAspect);
     const fitY = Math.min(1, dispAspect / effAspect);
 
-    // smoothed face crop
-    let targetScale = 1;
-    let targetCx = 0.5;
-    let targetCy = 0.5;
-    if (fx.faceZoom && pipeline.faceTarget) {
-      targetScale = 1 / Math.max(1, fx.faceZoomLevel);
-      targetCx = pipeline.faceTarget[0];
-      targetCy = pipeline.faceTarget[1];
-      const half = targetScale / 2;
-      targetCx = Math.min(1 - half, Math.max(half, targetCx));
-      targetCy = Math.min(1 - half, Math.max(half, targetCy));
+    // Crop: manual pan/scan window takes priority; otherwise smoothed face zoom.
+    let scaleX = 1, scaleY = 1, cx = 0.5, cy = 0.5;
+    if (fx.cropOn) {
+      const r = cropRegion(this.srcW, this.srcH, fx);
+      scaleX = (r.w / this.srcW) / Math.max(fitX, 1e-6);
+      scaleY = (r.h / this.srcH) / Math.max(fitY, 1e-6);
+      cx = r.cx; cy = r.cy;
+      // Keep the shared smoothing state in sync so toggling back to face zoom
+      // starts from the current framing instead of jumping.
+      pipeline.faceScale = 1;
+      pipeline.faceCenter[0] = cx;
+      pipeline.faceCenter[1] = cy;
+    } else {
+      let targetScale = 1;
+      let targetCx = 0.5;
+      let targetCy = 0.5;
+      if (fx.faceZoom && pipeline.faceTarget) {
+        targetScale = 1 / Math.max(1, fx.faceZoomLevel);
+        targetCx = pipeline.faceTarget[0];
+        targetCy = pipeline.faceTarget[1];
+        const half = targetScale / 2;
+        targetCx = Math.min(1 - half, Math.max(half, targetCx));
+        targetCy = Math.min(1 - half, Math.max(half, targetCy));
+      }
+      const k = 0.03 + (1 - fx.faceSmooth / 100) * 0.28;
+      pipeline.faceScale += (targetScale - pipeline.faceScale) * k;
+      pipeline.faceCenter[0] += (targetCx - pipeline.faceCenter[0]) * k;
+      pipeline.faceCenter[1] += (targetCy - pipeline.faceCenter[1]) * k;
+      scaleX = pipeline.faceScale;
+      scaleY = pipeline.faceScale;
+      cx = pipeline.faceCenter[0];
+      cy = pipeline.faceCenter[1];
     }
-    const k = 0.03 + (1 - fx.faceSmooth / 100) * 0.28;
-    pipeline.faceScale += (targetScale - pipeline.faceScale) * k;
-    pipeline.faceCenter[0] += (targetCx - pipeline.faceCenter[0]) * k;
-    pipeline.faceCenter[1] += (targetCy - pipeline.faceCenter[1]) * k;
 
     const blurPx = (fx.blurAmount / 100) * 26;
     const u = this.u;
     gl.uniform2f(u.uFit, fitX, fitY);
-    gl.uniform2f(u.uCropCenter, pipeline.faceCenter[0], pipeline.faceCenter[1]);
-    gl.uniform1f(u.uCropScale, pipeline.faceScale);
+    gl.uniform2f(u.uCropCenter, cx, cy);
+    gl.uniform2f(u.uCropScale, scaleX, scaleY);
     gl.uniform1f(u.uMirror, fx.mirror ? 1 : 0);
     gl.uniform1i(u.uRotate, fx.rotate | 0);
     gl.uniform2f(u.uTexel, 1 / this.srcW, 1 / this.srcH);

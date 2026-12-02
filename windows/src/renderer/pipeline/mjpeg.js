@@ -66,7 +66,7 @@ export async function startStream(url, hooks, signal) {
   }
 }
 
-export async function fetchInfo(host, port, timeoutMs = 2500) {
+export async function fetchInfo(host, port, timeoutMs = 4000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -77,12 +77,46 @@ export async function fetchInfo(host, port, timeoutMs = 2500) {
   }
 }
 
+/** fetchInfo with a few retries — Wi-Fi probes are often lost once or twice. */
+export async function fetchInfoRetry(host, port, tries = 3) {
+  let lastErr;
+  for (let i = 0; i < tries; i++) {
+    try {
+      return await fetchInfo(host, port, 2500 + i * 1500);
+    } catch (e) {
+      lastErr = e;
+      await new Promise((r) => setTimeout(r, 300 * (i + 1)));
+    }
+  }
+  throw lastErr;
+}
+
 export async function sendSet(host, port, obj) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 4000);
   try {
     await fetch(`http://${host}:${port}/set`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(obj)
+      body: JSON.stringify(obj),
+      signal: ctrl.signal
     });
-  } catch {}
+  } catch {
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/** Ask the phone to turn its screen off (camera keeps streaming). */
+export async function lockPhone(host, port) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 4000);
+  try {
+    const resp = await fetch(`http://${host}:${port}/lock`, { method: 'POST', signal: ctrl.signal });
+    return await resp.json();
+  } catch {
+    return { ok: false };
+  } finally {
+    clearTimeout(t);
+  }
 }

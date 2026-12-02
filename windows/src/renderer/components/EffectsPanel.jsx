@@ -37,6 +37,47 @@ export default function EffectsPanel({ fx, setFx }) {
         <div className="hint">The crop glides smoothly — no jitter when you move.</div>
       </Card>
 
+      <Card title="Crop & framing" icon={<Icon name="crop" size={14} />}>
+        <Toggle
+          label="Manual crop (pan & scan)"
+          sub="Drag the window on the video to reframe anywhere"
+          checked={fx.cropOn}
+          onChange={set('cropOn')}
+        />
+        {fx.cropOn && (
+          <>
+            <Slider
+              label="Zoom" value={fx.cropZoom} min={1} max={4}
+              display={`${fx.cropZoom.toFixed(1)}×`}
+              onChange={set('cropZoom')} onReset={() => set('cropZoom')(1.5)}
+            />
+            <div className="ctl">
+              <div className="ctl-head"><label>Output aspect</label></div>
+              <Segmented
+                value={fx.cropAspect}
+                options={[
+                  { value: 'free', label: 'Free' },
+                  { value: '16:9', label: '16:9' },
+                  { value: '4:3', label: '4:3' },
+                  { value: '1:1', label: '1:1' }
+                ]}
+                onChange={set('cropAspect')}
+              />
+            </div>
+            <button
+              className="btn block"
+              onClick={() => setFx({ cropX: 0.5, cropY: 0.5, cropZoom: 1.5 })}
+            >
+              <Icon name="move" size={13} />Recenter
+            </button>
+          </>
+        )}
+        <div className="hint">
+          The virtual camera outputs exactly this window — crop a 16:9 frame out of a
+          4:3 sensor, or punch in and pan to any corner. Scroll on the video to zoom.
+        </div>
+      </Card>
+
       <Card title="Framing" icon={<Icon name="grid" size={14} />}>
         <Toggle label="Mirror" sub="Flip horizontally" checked={fx.mirror} onChange={set('mirror')} />
         <div className="ctl">

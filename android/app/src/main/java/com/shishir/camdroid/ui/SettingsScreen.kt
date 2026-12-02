@@ -147,6 +147,44 @@ fun SettingsScreen(themeMode: String, onTheme: (String) -> Unit, onBack: () -> U
         }
         Spacer(Modifier.height(12.dp))
 
+        // Screen-off streaming (OEM battery policy)
+        SettingsCard {
+            SectionLabel("Screen-off streaming")
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "On Realme, OPPO, OnePlus, vivo and Xiaomi phones the system may freeze the camera when the screen locks. Allow background running so the stream keeps going.",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = {
+                    try {
+                        val pm = context.getSystemService(android.os.PowerManager::class.java)
+                        if (!pm.isIgnoringBatteryOptimizations(context.packageName)) {
+                            context.startActivity(
+                                Intent(
+                                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                            )
+                        } else {
+                            context.startActivity(
+                                Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:${context.packageName}"))
+                            )
+                        }
+                    } catch (_: Exception) {}
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Allow background running") }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Also enable Auto-launch for CamDroid in your phone's battery settings, and lock CamDroid in the recent-apps screen.",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+
         // Streaming defaults
         SettingsCard {
             SectionLabel("Streaming")
@@ -172,7 +210,7 @@ fun SettingsScreen(themeMode: String, onTheme: (String) -> Unit, onBack: () -> U
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text("CamDroid", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Version 1.2.0", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Version 1.3.0", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             HorizontalDivider(Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)

@@ -10,7 +10,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -32,10 +34,13 @@ class CameraService : LifecycleService() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var started = false
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        // Let the HTTP server (/lock) and the PC trigger the reliable lock path.
+        CameraEngine.lockHandler = { lockScreen() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -54,7 +59,7 @@ class CameraService : LifecycleService() {
             started = true
             ServiceCompat.startForeground(
                 this, NOTIF_ID, buildNotification("Starting camera…"),
-                if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
+                if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
             )
             acquireLocks()
             CameraEngine.start(this, this)
@@ -108,12 +113,36 @@ class CameraService : LifecycleService() {
     }
 
     private fun lockScreen() {
-        try {
-            val dpm = getSystemService(DevicePolicyManager::class.java)
-            if (dpm.isAdminActive(ComponentName(this, LockAdmin::class.java))) {
-                dpm.lockNow()
+        val dpm = getSystemService(DevicePolicyManager::class.java)
+        val admin = ComponentName(this, LockAdmin::class.java)
+        val active = try { dpm.isAdminActive(admin) } catch (_: Exception) { false }
+        if (!active) {
+            CameraEngine.setLockState("failed")
+            return
+        }
+        CameraEngine.setLockState("locking")
+        attemptLock(dpm, 0)
+    }
+
+    /**
+     * lockNow() is occasionally ignored by OEM power managers when called from
+     * a background context. Verify the screen actually went off and retry a
+     * few times before reporting failure.
+     */
+    private fun attemptLock(dpm: DevicePolicyManager, attempt: Int) {
+        try { dpm.lockNow() } catch (_: Exception) {}
+        mainHandler.postDelayed({
+            val stillOn = try {
+                getSystemService(PowerManager::class.java).isInteractive
+            } catch (_: Exception) { false }
+            if (!stillOn) {
+                CameraEngine.setLockState("locked")
+            } else if (attempt < 3) {
+                attemptLock(dpm, attempt + 1)
+            } else {
+                CameraEngine.setLockState("failed")
             }
-        } catch (_: Exception) {}
+        }, 350)
     }
 
     private fun isAdminActive(): Boolean = try {
@@ -159,6 +188,8 @@ class CameraService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        CameraEngine.lockHandler = null
+        mainHandler.removeCallbacksAndMessages(null)
         CameraEngine.stop()
         releaseLocks()
         started = false

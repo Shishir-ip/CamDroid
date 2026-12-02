@@ -6,6 +6,7 @@ import android.content.IntentFilter
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -14,8 +15,10 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Size
 import android.view.OrientationEventListener
+import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -82,6 +85,12 @@ data class EngineState(
     val thermal: Int = 0,
     val orientation: String = "auto",   // auto | portrait | landscape
     val latencyMode: String = "normal", // normal | minimal | auto
+    val focusMode: String = "auto",     // auto | manual
+    val focusDistance: Float = 0f,      // 0..1 (0 = infinity, 1 = closest)
+    val focusSupported: Boolean = false,
+    val focusDiopters: Float = 0f,      // max focus distance of the lens (diopters)
+    val lockState: String = "idle",     // idle | locking | locked | failed
+    val lockSupported: Boolean = false,
     val ip: String = "",
     val port: Int = 8765,
     val startedAt: Long = 0L,
@@ -152,8 +161,18 @@ object CameraEngine {
     private var torchOn = false
     private var zoomVal = 1f
     private var exposureVal = 0
+    private var focusMode = "auto"
+    private var focusDistance = 0f
+    private var focusMaxDiopters = 0f
     private var lastEncode = 0L
     private var bindRetries = 0
+
+    /** Set by CameraService so /lock and the PC use the reliable lock path. */
+    var lockHandler: (() -> Unit)? = null
+
+    fun setLockState(s: String) {
+        state.update { it.copy(lockState = s) }
+    }
 
     private val frameLock = ReentrantLock()
     private val frameCond = frameLock.newCondition()
@@ -543,6 +562,64 @@ object CameraEngine {
                 )
             } catch (_: Exception) {}
         }
+        // Manual focus capability of this lens (diopter range). Fixed-focus
+        // lenses (many front cameras) report 0 and only support auto.
+        val maxDiopters = try {
+            c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        } catch (_: Exception) { 0f }
+        focusMaxDiopters = maxDiopters
+        if (maxDiopters <= 0f) focusMode = "auto"
+        val lockOk = try {
+            val ctx = appContext
+            val dpm = ctx?.getSystemService(android.app.admin.DevicePolicyManager::class.java)
+            dpm?.isAdminActive(android.content.ComponentName(ctx!!, com.shishir.camdroid.admin.LockAdmin::class.java)) ?: false
+        } catch (_: Exception) { false }
+        state.update {
+            it.copy(
+                focusSupported = maxDiopters > 0f, focusDiopters = maxDiopters,
+                focusMode = focusMode, focusDistance = focusDistance, lockSupported = lockOk
+            )
+        }
+        applyFocusMode()
+    }
+
+    /** Applies auto / manual focus through Camera2 request options (no rebind). */
+    private fun applyFocusMode() {
+        val cam = camera ?: return
+        try {
+            val c2c = Camera2CameraControl.from(cam.cameraControl)
+            val b = CaptureRequestOptions.Builder()
+            if (focusMode == "manual" && focusMaxDiopters > 0f) {
+                b.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AF_MODE, CameraCharacteristics.CONTROL_AF_MODE_OFF
+                )
+                b.setCaptureRequestOption(
+                    CaptureRequest.LENS_FOCUS_DISTANCE,
+                    (focusDistance * focusMaxDiopters).coerceIn(0f, focusMaxDiopters)
+                )
+            } else {
+                b.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AF_MODE, CameraCharacteristics.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                )
+            }
+            c2c.setCaptureRequestOptions(b.build())
+        } catch (_: Exception) {}
+    }
+
+    fun setFocusMode(mode: String) {
+        if (mode !in listOf("auto", "manual")) return
+        if (mode == "manual" && focusMaxDiopters <= 0f) return
+        focusMode = mode
+        appContext?.let { prefs(it).edit().putString("focusMode", mode).apply() }
+        state.update { it.copy(focusMode = mode) }
+        mainHandler.post { applyFocusMode() }
+    }
+
+    fun setFocusDistance(v: Float) {
+        focusDistance = v.coerceIn(0f, 1f)
+        appContext?.let { prefs(it).edit().putFloat("focusDistance", focusDistance).apply() }
+        state.update { it.copy(focusDistance = focusDistance) }
+        mainHandler.post { if (focusMode == "manual") applyFocusMode() }
     }
 
     private fun defaultResolutions(): List<Size> = listOf(
@@ -611,6 +688,7 @@ object CameraEngine {
         scope.launch {
             var lastFrames = 0L
             var lastBytes = 0L
+            var stallSecs = 0
             while (running) {
                 delay(1000)
                 val f = framesWindow.get()
@@ -619,6 +697,19 @@ object CameraEngine {
                 val kbps = ((b - lastBytes) * 8 / 1000).toInt()
                 lastFrames = f
                 lastBytes = b
+                // Watchdog: viewers connected but no frames means the OS or OEM
+                // silently disconnected the camera (e.g. screen off on some
+                // Android 10 devices). Re-bind quickly at first, then keep a
+                // slow retry alive so streaming self-heals when the screen
+                // turns back on or the OEM releases the camera.
+                if (clients.get() > 0 && fps == 0) {
+                    stallSecs++
+                    if (stallSecs == 4 || stallSecs == 8 || stallSecs == 12 || stallSecs % 15 == 0) {
+                        mainHandler.post { if (running) bind() }
+                    }
+                } else {
+                    stallSecs = 0
+                }
                 val batt = batteryInfo()
                 state.update {
                     it.copy(
@@ -677,7 +768,7 @@ object CameraEngine {
         for (r in s.resolutions) resolutions.put(JSONObject().put("w", r.width).put("h", r.height))
         return JSONObject()
             .put("app", "CamDroid")
-            .put("version", "1.2.0")
+            .put("version", "1.3.0")
             .put("model", Build.MODEL)
             .put("device", Build.DEVICE)
             .put("android", Build.VERSION.RELEASE)
@@ -706,6 +797,12 @@ object CameraEngine {
             .put("torchOn", s.torchOn)
             .put("zoom", s.zoom).put("zoomMin", s.minZoom).put("zoomMax", s.maxZoom)
             .put("exposure", s.exposure).put("exposureMin", s.minExposure).put("exposureMax", s.maxExposure)
+            .put("focusMode", s.focusMode)
+            .put("focusDistance", s.focusDistance.toDouble())
+            .put("focusSupported", s.focusSupported)
+            .put("focusDiopters", s.focusDiopters.toDouble())
+            .put("lockState", s.lockState)
+            .put("lockSupported", s.lockSupported)
             .put("battery", s.battery)
             .put("charging", s.charging)
             .put("uptimeMs", if (s.startedAt > 0) System.currentTimeMillis() - s.startedAt else 0)
@@ -727,8 +824,10 @@ object CameraEngine {
                 if (json.has("fps")) setTargetFps(json.getInt("fps"))
                 if (json.has("focus")) {
                     val f = json.getJSONObject("focus")
-                    focusNormalized(f.getDouble("x").toFloat(), f.getDouble("y").toFloat())
+                    focusStreamNormalized(f.getDouble("x").toFloat(), f.getDouble("y").toFloat())
                 }
+                if (json.has("focusMode")) setFocusMode(json.getString("focusMode"))
+                if (json.has("focusDistance")) setFocusDistance(json.getDouble("focusDistance").toFloat())
             } catch (_: Exception) {}
         }
         return true
@@ -806,6 +905,25 @@ object CameraEngine {
         focus(factory.createPoint(x * resW, y * resH))
     }
 
+    /**
+     * Focus from a point in the *streamed output* image (normalized, top-down).
+     * The PC preview may be rotated/cropped, so undo the output rotation to get
+     * back to sensor space before metering. Tapping also returns to autofocus.
+     */
+    fun focusStreamNormalized(x: Float, y: Float) {
+        val rot = outputRotation()
+        val sx: Float
+        val sy: Float
+        when (rot) {
+            90 -> { sx = y; sy = 1f - x }
+            180 -> { sx = 1f - x; sy = 1f - y }
+            270 -> { sx = 1f - y; sy = x }
+            else -> { sx = x; sy = y }
+        }
+        if (focusMode == "manual") setFocusMode("auto")
+        focusNormalized(sx.coerceIn(0f, 1f), sy.coerceIn(0f, 1f))
+    }
+
     // ---------------------------------------------------------------- prefs
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("camdroid", Context.MODE_PRIVATE)
@@ -820,6 +938,8 @@ object CameraEngine {
         userFps = p.getInt("fps", 30)
         orientationMode = p.getString("orientation", "auto") ?: "auto"
         latencyMode = p.getString("mode", "normal") ?: "normal"
+        focusMode = p.getString("focusMode", "auto") ?: "auto"
+        focusDistance = p.getFloat("focusDistance", 0f)
         state.update { it.copy(keepScreenOn = p.getBoolean("keepScreenOn", false)) }
     }
 }

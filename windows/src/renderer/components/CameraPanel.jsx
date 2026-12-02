@@ -3,7 +3,7 @@ import { Card, Slider, Toggle, Select, Segmented } from './controls.jsx';
 import Icon from './icons.jsx';
 import { sendSet } from '../pipeline/mjpeg.js';
 
-export default function CameraPanel({ device, info, refreshInfo }) {
+export default function CameraPanel({ device, info, refreshInfo, onLock }) {
   if (!device || !info) {
     return (
       <div>
@@ -60,7 +60,47 @@ export default function CameraPanel({ device, info, refreshInfo }) {
             onChange={(v) => send({ exposure: Math.round(v) })}
           />
         )}
-        <div className="hint">Tip: click anywhere on the video to focus there.</div>
+        {info.focusSupported ? (
+          <>
+            <div className="ctl">
+              <div className="ctl-head"><label>Focus</label></div>
+              <Segmented
+                value={info.focusMode || 'auto'}
+                options={[
+                  { value: 'auto', label: 'Auto' },
+                  { value: 'manual', label: 'Manual' }
+                ]}
+                onChange={(v) => send({ focusMode: v })}
+              />
+            </div>
+            {(info.focusMode === 'manual') && (
+              <Slider
+                label="Focus distance" value={info.focusDistance ?? 0} min={0} max={1} step={0.01}
+                display={`${Math.round((info.focusDistance ?? 0) * 100)}%`}
+                onChange={(v) => send({ focusDistance: v })}
+                onReset={() => send({ focusDistance: 0 })}
+              />
+            )}
+            <div className="hint">
+              {info.focusMode === 'manual'
+                ? '0% = infinity · 100% = closest focus. Slide to rack focus.'
+                : 'Tap the video to focus on a spot, or switch to Manual for a focus slider.'}
+            </div>
+          </>
+        ) : (
+          <div className="hint">This lens has fixed focus — tap the video to trigger autofocus.</div>
+        )}
+      </Card>
+
+      <Card title="Screen lock" icon={<Icon name="lock" size={14} />}>
+        <button className="btn block" onClick={onLock} disabled={!info.lockSupported}>
+          <Icon name="lock" size={13} />Lock phone screen
+        </button>
+        <div className="hint">
+          {info.lockSupported
+            ? 'Turns the phone screen off while the camera keeps streaming. The phone verifies it locked and retries if needed.'
+            : 'On the phone, enable lock control once (Settings → Lock control) to use this.'}
+        </div>
       </Card>
 
       <Card title="Stream" icon={<Icon name="video" size={14} />}>

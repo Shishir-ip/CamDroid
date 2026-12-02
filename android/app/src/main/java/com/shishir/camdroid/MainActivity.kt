@@ -81,6 +81,23 @@ class MainActivity : ComponentActivity() {
                 if (cameraGranted && !CameraEngine.isRunning()) {
                     CameraService.start(context)
                 }
+                // Ask once to be exempted from battery optimization. On Realme/Oppo/
+                // OnePlus/vivo/Xiaomi this is required for screen-off streaming —
+                // their battery policy otherwise freezes the camera when the screen locks.
+                if (cameraGranted && !prefs.getBoolean("batteryAsked", false)) {
+                    prefs.edit().putBoolean("batteryAsked", true).apply()
+                    try {
+                        val pm = context.getSystemService(android.os.PowerManager::class.java)
+                        if (!pm.isIgnoringBatteryOptimizations(context.packageName)) {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    android.net.Uri.parse("package:${context.packageName}")
+                                )
+                            )
+                        }
+                    } catch (_: Exception) {}
+                }
             }
 
             // Keep-screen-on flag follows engine state.
