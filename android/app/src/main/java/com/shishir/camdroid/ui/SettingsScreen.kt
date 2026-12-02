@@ -210,7 +210,7 @@ fun SettingsScreen(themeMode: String, onTheme: (String) -> Unit, onBack: () -> U
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text("CamDroid", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Version 1.3.0", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Version 1.3.1", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             HorizontalDivider(Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)

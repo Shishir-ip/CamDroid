@@ -136,7 +136,8 @@ On a good 5 GHz Wi-Fi or USB connection, typically well under 150 ms end-to-end 
 | Problem | Fix |
 | --- | --- |
 | CamDroid not in the camera list | Enable it in the Output tab; approve the one-time UAC prompt (Windows 11); restart the target app |
-| Phone not discovered / "could not reach device" | Make sure the phone's Wi-Fi is on and on the same network; v1.3.0 re-announces automatically after network changes and retries with the last known address. Or use USB / manual IP |
+| Phone not discovered / "could not reach device" | Make sure the phone's Wi-Fi is on and on the same network. v1.3.1 keeps the discovery record registered continuously (no more drop-outs) and the PC retries with the last known address. Or use USB / manual IP |
+| Stopped the stream and can't restart | Fixed in v1.3.1 — the phone's stop button is now a stop/start toggle, with a Start button on the preview |
 | Stream freezes when minimized | Fixed in v1.2.0 — update both apps |
 | Camera stops when phone locks | Fixed in v1.3.0 (camera foreground-service type on Android 10). On Realme/OPPO/vivo/Xiaomi also allow background running + Auto-launch (phone app → Settings → Screen-off streaming) |
 | Low fps / heat | Use Minimal or Auto mode; lower resolution; exempt from battery optimization |

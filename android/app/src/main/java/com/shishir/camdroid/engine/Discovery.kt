@@ -10,15 +10,16 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import com.shishir.camdroid.util.Net
 
 /**
  * Registers _camdroid._tcp. so the Windows app discovers the phone automatically.
  *
- * Reliability: NSD registrations silently die when Wi-Fi reconnects, the IP
- * changes, or the router drops multicast state. We therefore:
- *  - re-register whenever the network changes (ConnectivityManager callback),
- *  - refresh the announcement periodically so it never goes stale,
- *  - retry failed registrations with backoff.
+ * Reliability model (v1.3.1):
+ *  - Register ONCE and keep the registration alive. Periodic unregister/register
+ *    churn made the record disappear on Android 10 (frequent capability changes).
+ *  - A health check re-registers only when the registration is actually missing.
+ *  - Re-register only when the Wi-Fi IP really changes or the network returns.
  */
 class Discovery(private val context: Context) {
 
@@ -26,19 +27,19 @@ class Discovery(private val context: Context) {
     private val cm = context.getSystemService(ConnectivityManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
     private var listener: NsdManager.RegistrationListener? = null
-    private var registered = false
+    @Volatile private var registered = false
+    @Volatile private var registering = false
     private var port = 0
     private var retries = 0
+    private var lastIp: String? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var active = false
 
-    private val refreshRunnable = object : Runnable {
+    private val healthRunnable = object : Runnable {
         override fun run() {
             if (!active) return
-            // Re-announce periodically; keeps the record fresh on routers that
-            // expire multicast group state or after Doze bursts.
-            reregister()
-            handler.postDelayed(this, REFRESH_MS)
+            if (!registered && !registering) doRegister()
+            handler.postDelayed(this, HEALTH_MS)
         }
     }
 
@@ -46,9 +47,10 @@ class Discovery(private val context: Context) {
         this.port = port
         active = true
         retries = 0
+        lastIp = Net.lanIp()
         doRegister()
-        handler.removeCallbacks(refreshRunnable)
-        handler.postDelayed(refreshRunnable, REFRESH_MS)
+        handler.removeCallbacks(healthRunnable)
+        handler.postDelayed(healthRunnable, HEALTH_MS)
         watchNetwork()
     }
 
@@ -56,14 +58,13 @@ class Discovery(private val context: Context) {
         if (networkCallback != null) return
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                handler.postDelayed({ if (active) reregister() }, 1200)
+                handler.postDelayed({ if (active) maybeReregister() }, 1200)
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                // IP / transport changes arrive here; re-announce with the new address.
-                handler.removeCallbacksAndMessages(null)
-                handler.postDelayed({ if (active) reregister() }, 800)
-                handler.postDelayed(refreshRunnable, REFRESH_MS)
+                // Fires very often on Android 10 (signal strength, validation…).
+                // Only act when the actual IP changed — never cancel pending work.
+                handler.postDelayed({ if (active) maybeReregister() }, 800)
             }
 
             override fun onLost(network: Network) {
@@ -79,20 +80,50 @@ class Discovery(private val context: Context) {
         } catch (_: Exception) {}
     }
 
+    /** Re-register only if the IP changed or the registration is gone. */
+    private fun maybeReregister() {
+        if (!active) return
+        val ip = Net.lanIp()
+        if (ip != lastIp) {
+            lastIp = ip
+            reregister()
+        } else if (!registered && !registering) {
+            doRegister()
+        }
+    }
+
+    private var reregisterPending = false
+    private val reregisterFallback = Runnable {
+        if (reregisterPending) {
+            reregisterPending = false
+            if (active) doRegister()
+        }
+    }
+
     private fun reregister() {
         if (!active) return
         val old = listener
         listener = null
         registered = false
+        registering = false
         if (old != null) {
-            try { nsd.unregisterService(old) } catch (_: Exception) {}
+            // Wait for the system to release the old record before re-adding.
+            reregisterPending = true
+            handler.removeCallbacks(reregisterFallback)
+            handler.postDelayed(reregisterFallback, 2000)
+            try { nsd.unregisterService(old) } catch (_: Exception) {
+                reregisterPending = false
+                handler.removeCallbacks(reregisterFallback)
+                doRegister()
+            }
+        } else {
+            doRegister()
         }
-        // Small gap so the system releases the old record before re-adding.
-        handler.postDelayed({ if (active) doRegister() }, 250)
     }
 
     private fun doRegister() {
-        if (!active || port == 0) return
+        if (!active || port == 0 || registering) return
+        registering = true
         val name = "CamDroid-${Build.MODEL}".replace(Regex("[^A-Za-z0-9-]"), "-").take(60)
         val info = NsdServiceInfo().apply {
             serviceName = name
@@ -102,36 +133,54 @@ class Discovery(private val context: Context) {
         val l = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
                 registered = true
+                registering = false
                 retries = 0
+                lastIp = Net.lanIp()
             }
 
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                 registered = false
-                if (active && retries < 6) {
+                registering = false
+                if (active && retries < 5) {
                     retries++
-                    handler.postDelayed({ if (active) doRegister() }, 1500L * retries)
+                    handler.postDelayed({ if (active && !registered) doRegister() }, 1500L * retries)
                 }
+                // Beyond the backoff budget the health check keeps retrying.
             }
 
             override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
                 registered = false
+                registering = false
+                if (reregisterPending) {
+                    reregisterPending = false
+                    handler.removeCallbacks(reregisterFallback)
+                    if (active) handler.post { doRegister() }
+                }
             }
 
-            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                if (reregisterPending) {
+                    reregisterPending = false
+                    handler.removeCallbacks(reregisterFallback)
+                    if (active) handler.post { doRegister() }
+                }
+            }
         }
         listener = l
         try {
             nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, l)
         } catch (_: Exception) {
-            if (active && retries < 6) {
+            registering = false
+            if (active && retries < 5) {
                 retries++
-                handler.postDelayed({ if (active) doRegister() }, 1500L * retries)
+                handler.postDelayed({ if (active && !registered) doRegister() }, 1500L * retries)
             }
         }
     }
 
     fun unregister() {
         active = false
+        reregisterPending = false
         handler.removeCallbacksAndMessages(null)
         try {
             networkCallback?.let { cm.unregisterNetworkCallback(it) }
@@ -142,9 +191,10 @@ class Discovery(private val context: Context) {
         } catch (_: Exception) {}
         listener = null
         registered = false
+        registering = false
     }
 
     companion object {
-        private const val REFRESH_MS = 45_000L
+        private const val HEALTH_MS = 10_000L
     }
 }

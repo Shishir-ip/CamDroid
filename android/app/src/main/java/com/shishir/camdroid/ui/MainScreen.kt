@@ -47,12 +47,12 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -118,7 +118,7 @@ fun MainScreen(onSettings: () -> Unit) {
             .padding(horizontal = 16.dp)
     ) {
         Spacer(Modifier.height(8.dp))
-        TopBar(state, onSettings) { CameraService.stop(context) }
+        TopBar(state, onSettings, onStop = { CameraService.stop(context) }, onStart = { CameraService.start(context) })
         Spacer(Modifier.height(12.dp))
 
         // ------------------------------------------------ preview
@@ -203,10 +203,12 @@ fun MainScreen(onSettings: () -> Unit) {
                 ) {
                     if (state.error != null) {
                         Text(state.error!!, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
-                    } else {
-                        CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.height(12.dp))
-                        Text("Starting camera…", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    }
+                    Button(onClick = { CameraService.start(context) }) {
+                        Icon(Icons.Rounded.PlayCircle, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Start streaming")
                     }
                 }
             }
@@ -227,7 +229,7 @@ fun MainScreen(onSettings: () -> Unit) {
 // ------------------------------------------------------------------ top bar
 
 @Composable
-private fun TopBar(state: EngineState, onSettings: () -> Unit, onStop: () -> Unit) {
+private fun TopBar(state: EngineState, onSettings: () -> Unit, onStop: () -> Unit, onStart: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Rounded.Videocam, null, Modifier.size(24.dp))
         Spacer(Modifier.width(8.dp))
@@ -238,6 +240,10 @@ private fun TopBar(state: EngineState, onSettings: () -> Unit, onStop: () -> Uni
         if (state.running) {
             IconButton(onClick = onStop) {
                 Icon(Icons.Rounded.StopCircle, "Stop streaming", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            IconButton(onClick = onStart) {
+                Icon(Icons.Rounded.PlayCircle, "Start streaming", tint = MaterialTheme.colorScheme.primary)
             }
         }
         IconButton(onClick = onSettings) {
