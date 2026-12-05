@@ -2,39 +2,72 @@ import React from 'react';
 import { Card, Slider, Toggle, Segmented, pct } from './controls.jsx';
 import Icon from './icons.jsx';
 
-export default function EffectsPanel({ fx, setFx }) {
+export default function EffectsPanel({ fx, setFx, bgName, onPickBg, gesturesAvailable }) {
   const set = (key) => (v) => setFx({ [key]: v });
+  const bgMode = fx.bgMode || (fx.blurBg ? 'blur' : 'off');
   return (
     <div>
       <div className="panel-title">Effects</div>
 
-      <Card title="Background blur" icon={<Icon name="droplet" size={14} />}>
-        <Toggle
-          label="Blur background"
-          sub="AI person segmentation — keeps you sharp"
-          checked={fx.blurBg}
-          onChange={set('blurBg')}
-        />
-        {fx.blurBg && (
+      <Card title="Background" icon={<Icon name="droplet" size={14} />}>
+        <div className="ctl">
+          <div className="ctl-head"><label>Mode</label></div>
+          <Segmented
+            value={bgMode}
+            options={[
+              { value: 'off', label: 'Off' },
+              { value: 'blur', label: 'Blur' },
+              { value: 'image', label: 'Image' }
+            ]}
+            onChange={(v) => setFx({ bgMode: v, blurBg: v === 'blur' })}
+          />
+        </div>
+        {bgMode === 'blur' && (
           <Slider label="Blur strength" value={fx.blurAmount} min={0} max={100} step={1} display={`${fx.blurAmount}%`} onChange={set('blurAmount')} onReset={() => set('blurAmount')(50)} />
         )}
-        <div className="hint">Runs on your GPU. Works best with even lighting.</div>
+        {bgMode === 'image' && (
+          <>
+            <button className="btn block" onClick={onPickBg}>
+              <Icon name="image" size={13} />{bgName ? 'Change image' : 'Choose background image'}
+            </button>
+            {bgName && <div className="hint">Using: {bgName}</div>}
+          </>
+        )}
+        <div className="hint">AI person segmentation keeps you sharp — blur or replace everything behind you. Runs on your GPU.</div>
       </Card>
 
-      <Card title="Face zoom" icon={<Icon name="face" size={14} />}>
+      <Card title="Auto-framing" icon={<Icon name="face" size={14} />}>
         <Toggle
-          label="Auto face zoom"
-          sub="Detects your face and keeps it framed"
+          label="Follow my face"
+          sub="Detects your face and keeps it framed as you move"
           checked={fx.faceZoom}
           onChange={set('faceZoom')}
         />
         {fx.faceZoom && (
           <>
             <Slider label="Zoom level" value={fx.faceZoomLevel} min={1} max={3} display={`${fx.faceZoomLevel.toFixed(1)}×`} onChange={set('faceZoomLevel')} onReset={() => set('faceZoomLevel')(1.6)} />
+            <Slider label="Headroom" value={fx.headroom ?? 30} min={10} max={50} step={1} display={`${fx.headroom ?? 30}%`} onChange={set('headroom')} onReset={() => set('headroom')(30)} />
             <Slider label="Smoothing" value={fx.faceSmooth} min={0} max={100} step={1} display={`${fx.faceSmooth}%`} onChange={set('faceSmooth')} onReset={() => set('faceSmooth')(60)} />
           </>
         )}
-        <div className="hint">The crop glides smoothly — no jitter when you move.</div>
+        <div className="hint">A dead-zone ignores tiny movements, so the frame glides instead of jittering. Headroom places your face in the upper third.</div>
+      </Card>
+
+      <Card title="Gesture control" icon={<Icon name="gesture" size={14} />}>
+        <Toggle
+          label="Hands-free gestures"
+          sub={gesturesAvailable ? 'Control CamDroid with hand signs' : 'Gesture model unavailable on this device'}
+          checked={fx.gestures}
+          onChange={set('gestures')}
+        />
+        {fx.gestures && (
+          <div className="gesture-legend">
+            <div><b>✋ Open palm</b><span>Lock phone screen</span></div>
+            <div><b>✌️ Victory</b><span>Take a snapshot</span></div>
+            <div><b>👍 Thumbs up</b><span>Toggle background blur</span></div>
+          </div>
+        )}
+        <div className="hint">Hold the sign steady for a moment. Actions are rate-limited so they don’t fire repeatedly.</div>
       </Card>
 
       <Card title="Crop & framing" icon={<Icon name="crop" size={14} />}>
@@ -94,7 +127,8 @@ export default function EffectsPanel({ fx, setFx }) {
           />
         </div>
         <Toggle label="Rule-of-thirds grid" checked={fx.grid} onChange={set('grid')} />
-        <div className="hint">Use 90° / 270° for portrait (vertical) video.</div>
+        <Toggle label="Smooth playback" sub="Jitter buffer for bursty Wi-Fi (preview only)" checked={!!fx.smooth} onChange={set('smooth')} />
+        <div className="hint">Use 90° / 270° for portrait (vertical) video. Smooth playback trades a little latency for steadier motion.</div>
       </Card>
 
       <Card title="Film look" icon={<Icon name="sparkles" size={14} />}>

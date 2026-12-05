@@ -18,6 +18,9 @@ function openExternal(url) {
 }
 const discovery = require('./discovery');
 const vcam = require('./virtualcam');
+const logger = require('./logger');
+const updater = require('./updater');
+const diagnostics = require('./diagnostics');
 
 const ROOT = path.join(__dirname, '..', '..');
 const RENDERER_DIR = path.join(ROOT, 'dist', 'renderer');
@@ -35,7 +38,13 @@ const defaultSettings = {
   lastDevice: null,
   lastHost: null,
   lastPort: null,
-  vcam: { width: 1280, height: 720, fps: 30 }
+  vcam: { width: 1280, height: 720, fps: 30 },
+  onboarded: false,
+  deviceTokens: {},     // deviceId -> pairing token
+  deviceProfiles: {},   // deviceId -> { adj, fx, preset, phone }
+  userPresets: [],      // [{ name, adj, fx }]
+  latencyOverlay: false,
+  smoothPlayback: false
 };
 
 function loadSettings() {
@@ -105,6 +114,9 @@ function sendDevices(list) {
 }
 
 app.whenReady().then(() => {
+  logger.init();
+  process.on('uncaughtException', (e) => logger.crash('main-uncaught', e.message, e.stack));
+  process.on('unhandledRejection', (e) => logger.crash('main-rejection', String(e && e.message || e), e && e.stack));
   protocol.handle('app', (req) => {
     try {
       const url = new URL(req.url);
@@ -206,6 +218,27 @@ ipcMain.handle('app:autoStart', (_e, on) => {
 });
 ipcMain.handle('shell:open', (_e, url) => openExternal(url));
 ipcMain.handle('app:version', () => app.getVersion());
+
+// ---------------------------------------------------------------- updates
+ipcMain.handle('update:check', (_e, force) => updater.check(!!force));
+ipcMain.handle('update:download', async (e) => {
+  const sender = e.sender;
+  return updater.downloadAndInstall(win, (p) => {
+    if (!sender.isDestroyed()) sender.send('update:progress', p);
+  });
+});
+ipcMain.handle('update:openPage', () => updater.openReleasePage());
+
+// ---------------------------------------------------------------- diagnostics & logs
+ipcMain.handle('diag:run', (_e, host, port) => diagnostics.diagnose(host, port));
+ipcMain.handle('net:interfaces', () => diagnostics.lanInterfaces());
+ipcMain.handle('log:export', () => logger.exportBundle({ settings: loadSettings() }));
+ipcMain.handle('log:crash', (_e, payload) => {
+  logger.crash(payload?.kind || 'renderer', payload?.message || 'unknown', payload?.stack);
+  return true;
+});
+ipcMain.handle('log:write', (_e, level, msg) => { logger.log(level || 'info', String(msg)); return true; });
+ipcMain.handle('app:quit', () => { app.quit(); });
 
 // Hidden autostart: start minimized to tray.
 if (process.argv.includes('--hidden')) {

@@ -19,5 +19,21 @@ contextBridge.exposeInMainWorld('camdroid', {
   minimize: () => ipcRenderer.invoke('win:minimize'),
   setAutoStart: (on) => ipcRenderer.invoke('app:autoStart', on),
   openExternal: (url) => ipcRenderer.invoke('shell:open', url),
-  version: () => ipcRenderer.invoke('app:version')
+  version: () => ipcRenderer.invoke('app:version'),
+  // updates
+  updateCheck: (force) => ipcRenderer.invoke('update:check', force),
+  updateDownload: () => ipcRenderer.invoke('update:download'),
+  updateOpenPage: () => ipcRenderer.invoke('update:openPage'),
+  onUpdateProgress: (cb) => {
+    const listener = (_e, p) => cb(p);
+    ipcRenderer.on('update:progress', listener);
+    return () => ipcRenderer.removeListener('update:progress', listener);
+  },
+  // diagnostics & logs
+  diagnose: (host, port) => ipcRenderer.invoke('diag:run', host, port),
+  netInterfaces: () => ipcRenderer.invoke('net:interfaces'),
+  exportLogs: () => ipcRenderer.invoke('log:export'),
+  reportCrash: (payload) => ipcRenderer.invoke('log:crash', payload),
+  logWrite: (level, msg) => ipcRenderer.invoke('log:write', level, msg),
+  quit: () => ipcRenderer.invoke('app:quit')
 });

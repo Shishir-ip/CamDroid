@@ -2,7 +2,7 @@
 // and source-image coordinates (normalized, GL y-up), accounting for contain
 // fit, 90° rotation and the active crop. Shared by the crop overlay drag and
 // tap-to-focus so both land on the exact pixel the user clicked.
-import { pipeline, cropRegion } from '../store.js';
+import { pipeline, cropRegion, effRotate } from '../store.js';
 
 /** Contain-fit factors for the current canvas vs. the (possibly rotated) source. */
 export function computeFit(cw, ch, srcW, srcH, rotate) {
@@ -30,7 +30,7 @@ function invRotP(x, y, r) {
 
 /** Current crop scale (vec2) + center in source space, matching the shader. */
 export function activeCrop(cw, ch, srcW, srcH, fx) {
-  const { fitX, fitY } = computeFit(cw, ch, srcW, srcH, fx.rotate);
+  const { fitX, fitY } = computeFit(cw, ch, srcW, srcH, effRotate(fx));
   if (fx.cropOn) {
     const r = cropRegion(srcW, srcH, fx);
     return {
@@ -46,9 +46,9 @@ export function activeCrop(cw, ch, srcW, srcH, fx) {
 
 /** Displayed (nx, ny y-down) -> source (sx, sy GL y-up). */
 export function displayToSource(nx, ny, cw, ch, srcW, srcH, fx) {
-  const { fitX, fitY } = computeFit(cw, ch, srcW, srcH, fx.rotate);
+  const { fitX, fitY } = computeFit(cw, ch, srcW, srcH, effRotate(fx));
   const c = activeCrop(cw, ch, srcW, srcH, fx);
-  const [px, py] = rotP(nx - 0.5, 0.5 - ny, fx.rotate);
+  const [px, py] = rotP(nx - 0.5, 0.5 - ny, effRotate(fx));
   const fx_ = px * fitX + 0.5;
   const fy_ = py * fitY + 0.5;
   return [(fx_ - 0.5) * c.sx + c.cx, (fy_ - 0.5) * c.sy + c.cy];
@@ -56,11 +56,11 @@ export function displayToSource(nx, ny, cw, ch, srcW, srcH, fx) {
 
 /** Source (sx, sy GL y-up) -> displayed (nx, ny y-down). */
 export function sourceToDisplay(sx, sy, cw, ch, srcW, srcH, fx) {
-  const { fitX, fitY } = computeFit(cw, ch, srcW, srcH, fx.rotate);
+  const { fitX, fitY } = computeFit(cw, ch, srcW, srcH, effRotate(fx));
   const c = activeCrop(cw, ch, srcW, srcH, fx);
   const ufx = (sx - c.cx) / c.sx + 0.5;
   const ufy = (sy - c.cy) / c.sy + 0.5;
-  const [px, py] = invRotP((ufx - 0.5) / fitX, (ufy - 0.5) / fitY, fx.rotate);
+  const [px, py] = invRotP((ufx - 0.5) / fitX, (ufy - 0.5) / fitY, effRotate(fx));
   return [px + 0.5, 0.5 - py];
 }
 

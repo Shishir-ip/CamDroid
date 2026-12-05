@@ -48,11 +48,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.shishir.camdroid.engine.CameraEngine
 import com.shishir.camdroid.engine.CameraService
 import com.shishir.camdroid.ui.CamDroidTheme
 import com.shishir.camdroid.ui.MainScreen
 import com.shishir.camdroid.ui.SettingsScreen
+import com.shishir.camdroid.util.Update
+import com.shishir.camdroid.util.UpdateInfo
 
 class MainActivity : ComponentActivity() {
 
@@ -74,6 +78,66 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.RequestMultiplePermissions()
             ) { result ->
                 cameraGranted = result[Manifest.permission.CAMERA] == true
+            }
+            val audioLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { }
+
+            // Ask for microphone once (audio streaming feature) even when camera
+            // was already granted on a previous install.
+            LaunchedEffect(cameraGranted) {
+                if (cameraGranted &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED &&
+                    !prefs.getBoolean("audioAsked", false)
+                ) {
+                    prefs.edit().putBoolean("audioAsked", true).apply()
+                    audioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+
+            // Update banner: persisted silent check result + dismiss state.
+            var updateAvailable by remember {
+                mutableStateOf(
+                    prefs.getString("updateVersion", null)?.let { v ->
+                        UpdateInfo(
+                            v,
+                            prefs.getString("updateUrl", "") ?: "",
+                            prefs.getString("updateNotes", "") ?: "",
+                            prefs.getLong("updateSize", 0L)
+                        )
+                    }
+                )
+            }
+
+            // Silent update check once per day.
+            LaunchedEffect(Unit) {
+                val today = System.currentTimeMillis() / 86_400_000L
+                if (prefs.getLong("lastUpdateCheckDay", -1L) != today) {
+                    prefs.edit().putLong("lastUpdateCheckDay", today).apply()
+                    val u = Update.check()
+                    if (u != null) {
+                        prefs.edit()
+                            .putString("updateVersion", u.version)
+                            .putString("updateUrl", u.url)
+                            .putString("updateNotes", u.notes)
+                            .putLong("updateSize", u.size)
+                            .apply()
+                    } else {
+                        prefs.edit().remove("updateVersion").apply()
+                    }
+                    updateAvailable = u
+                }
+            }
+
+            // Finish an APK install that waited for "install unknown apps".
+            DisposableEffect(Unit) {
+                val obs = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        Update.resumePendingInstall(this@MainActivity)
+                    }
+                }
+                lifecycle.addObserver(obs)
+                onDispose { lifecycle.removeObserver(obs) }
             }
 
             // Auto-start streaming as soon as the app opens (seamless reconnect on PC side).
@@ -111,7 +175,7 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     if (!cameraGranted) {
                         PermissionGate {
-                            val perms = mutableListOf(Manifest.permission.CAMERA)
+                            val perms = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
                             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
                             permLauncher.launch(perms.toTypedArray())
                         }
@@ -134,7 +198,14 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onBack = { screen = "main" }
                                 )
-                                else -> MainScreen(onSettings = { screen = "settings" })
+                                else -> MainScreen(
+                                    onSettings = { screen = "settings" },
+                                    update = updateAvailable,
+                                    onDismissUpdate = {
+                                        updateAvailable = null
+                                        prefs.edit().remove("updateVersion").apply()
+                                    }
+                                )
                             }
                         }
                     }

@@ -11,6 +11,7 @@ export function Slider({ label, value, min, max, step = 0.01, display, onChange,
       </div>
       <input
         type="range" min={min} max={max} step={step} value={value} disabled={disabled}
+        aria-label={label}
         style={{ '--fill': `${fill}%` }}
         onChange={(e) => onChange(parseFloat(e.target.value))}
         onDoubleClick={onReset}
@@ -28,7 +29,7 @@ export function Toggle({ label, sub, checked, onChange }) {
       </div>
       <button
         className={'switch' + (checked ? ' on' : '')}
-        role="switch" aria-checked={checked}
+        role="switch" aria-checked={checked} aria-label={label}
         onClick={() => onChange(!checked)}
       />
     </div>

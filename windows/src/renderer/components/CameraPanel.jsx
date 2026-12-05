@@ -92,6 +92,59 @@ export default function CameraPanel({ device, info, refreshInfo, onLock }) {
         )}
       </Card>
 
+      <Card title="Image" icon={<Icon name="wand" size={14} />}>
+        {info.wbSupported ? (
+          <>
+            <div className="ctl">
+              <div className="ctl-head"><label>White balance</label></div>
+              <Segmented
+                value={info.wbMode || 'auto'}
+                options={[{ value: 'auto', label: 'Auto' }, { value: 'manual', label: 'Manual' }]}
+                onChange={(v) => send({ wbMode: v })}
+              />
+            </div>
+            {info.wbMode === 'manual' && (
+              <Slider
+                label="Color temperature" value={info.wbTemp ?? 5500} min={2500} max={10000} step={50}
+                display={`${info.wbTemp ?? 5500} K`}
+                onChange={(v) => send({ wbTemp: Math.round(v) })}
+                onReset={() => send({ wbTemp: 5500 })}
+              />
+            )}
+          </>
+        ) : (
+          <div className="hint">This lens handles white balance automatically.</div>
+        )}
+        <div className="ctl">
+          <div className="ctl-head"><label>Anti-flicker</label></div>
+          <Segmented
+            value={info.antibanding || 'auto'}
+            options={[
+              { value: 'auto', label: 'Auto' },
+              { value: '50', label: '50 Hz' },
+              { value: '60', label: '60 Hz' },
+              { value: 'off', label: 'Off' }
+            ]}
+            onChange={(v) => send({ antibanding: v })}
+          />
+        </div>
+        <div className="hint">Fixes striped banding under office lighting (50 Hz EU/Asia, 60 Hz US).</div>
+      </Card>
+
+      <Card title="Audio" icon={<Icon name="mic" size={14} />}>
+        {info.audioAvailable ? (
+          <Toggle
+            label="Stream phone microphone"
+            sub="Adds the phone mic to recordings and monitoring"
+            checked={!!info.audioOn}
+            onChange={(v) => send({ audio: v })}
+          />
+        ) : (
+          <div className="hint">Grant microphone permission on the phone to stream audio.</div>
+        )}
+        <div className="hint">Monitor and record it from the Output tab. (A virtual microphone device needs an OS driver, which CamDroid does not install.)</div>
+      </Card>
+
       <Card title="Screen lock" icon={<Icon name="lock" size={14} />}>
         <button className="btn block" onClick={onLock} disabled={!info.lockSupported}>
           <Icon name="lock" size={13} />Lock phone screen
@@ -118,9 +171,30 @@ export default function CameraPanel({ device, info, refreshInfo, onLock }) {
         </div>
         <div className="hint">
           {mode === 'minimal' && 'Lowest latency & heat: 640×480 · 24 fps · quality 55.'}
-          {mode === 'auto' && 'Normal quality; steps down when the phone heats up or battery is low.'}
+          {mode === 'auto' && 'Normal quality; steps down when the phone heats up, battery is low, or the Wi-Fi link is slow.'}
           {mode === 'normal' && 'Your chosen resolution, frame rate and quality.'}
         </div>
+
+        {info.h264Available && (
+          <>
+            <div className="ctl">
+              <div className="ctl-head"><label>Video codec</label></div>
+              <Segmented
+                value={info.codec || 'mjpeg'}
+                options={[
+                  { value: 'mjpeg', label: 'MJPEG' },
+                  { value: 'h264', label: 'H.264' }
+                ]}
+                onChange={(v) => send({ codec: v })}
+              />
+            </div>
+            <div className="hint">
+              {(info.codec || 'mjpeg') === 'h264'
+                ? 'Hardware H.264 — far less bandwidth and heat, decoded on your GPU. Falls back to MJPEG automatically if the link fails.'
+                : 'MJPEG — simplest and most compatible. Switch to H.264 for lower bandwidth on Wi-Fi.'}
+            </div>
+          </>
+        )}
 
         <div className="ctl">
           <div className="ctl-head"><label>Orientation</label></div>

@@ -1,6 +1,7 @@
 // Single-pass WebGL2 uber-shader: orientation + face-zoom / manual crop +
-// full color suite + sharpness + masked background blur + vignette/grain.
-import { pipeline, cropRegion } from '../store.js';
+// full color suite + curves + LUT + sharpness + masked background blur/replace +
+// vignette/grain + split compare. Output readback is zero-copy via an FBO pass.
+import { pipeline, cropRegion, effRotate } from '../store.js';
 
 const VERT = `#version 300 es
 in vec2 aPos;
@@ -17,6 +18,8 @@ out vec4 outColor;
 
 uniform sampler2D uFrame;
 uniform sampler2D uMask;
+uniform sampler2D uBg;
+uniform highp sampler3D uLut;
 uniform vec2 uFit;
 uniform vec2 uCropCenter;
 uniform vec2 uCropScale;
@@ -31,6 +34,13 @@ uniform float uTemp, uTint, uHue, uSaturation, uVibrance, uGamma, uSharp;
 uniform float uBlurOn, uVignette, uGrain, uTime, uBypass;
 uniform vec2 uBlurRad;
 uniform float uFlipY;
+
+uniform float uBgOn, uBgHas;
+uniform vec2 uBgFit;
+uniform float uSplit;
+uniform float uSkinProtect, uLowLight;
+uniform vec3 uLift, uGammaC, uGain;
+uniform float uLutOn, uLutSize;
 
 vec2 mapUv(vec2 uv) {
   if (uMirror > 0.5) uv.x = 1.0 - uv.x;
@@ -75,16 +85,44 @@ vec3 blurSample(vec2 uv) {
   return b / 20.0;
 }
 
+// Cheap 3x3 box for low-light denoise.
+vec3 box3(vec2 uv) {
+  vec3 s = vec3(0.0);
+  for (int y = -1; y <= 1; y++)
+    for (int x = -1; x <= 1; x++)
+      s += texture(uFrame, uv + vec2(float(x) * uTexel.x, float(y) * uTexel.y)).rgb;
+  return s / 9.0;
+}
+
+float skinMask(vec3 c) {
+  float y = dot(c, vec3(0.299, 0.587, 0.114));
+  float cb = 0.5 + (-0.169 * c.r - 0.331 * c.g + 0.5 * c.b);
+  float cr = 0.5 + (0.5 * c.r - 0.419 * c.g - 0.081 * c.b);
+  float m = smoothstep(0.30, 0.36, cb) * (1.0 - smoothstep(0.46, 0.52, cb))
+          * smoothstep(0.52, 0.56, cr) * (1.0 - smoothstep(0.66, 0.72, cr));
+  return m * smoothstep(0.12, 0.3, y);
+}
+
 void main() {
   vec2 uv = mapUv(vUv);
-  // When rendering for virtual-camera readback, flip vertically so that the
-  // bottom-up gl.readPixels result is already top-down (no CPU flip needed).
   if (uFlipY > 0.5) uv.y = 1.0 - uv.y;
   vec3 c = texture(uFrame, uv).rgb;
 
+  // Split compare: left of the divider shows the untouched original.
+  if (uSplit > 0.0 && vUv.x < uSplit) {
+    outColor = vec4(c, 1.0);
+    return;
+  }
   if (uBypass > 0.5) {
     outColor = vec4(c, 1.0);
     return;
+  }
+
+  // --- low-light: denoise dark areas + gentle lift
+  if (uLowLight > 0.001) {
+    float dark = 1.0 - smoothstep(0.0, 0.45, luma(c));
+    c = mix(c, box3(uv), uLowLight * dark * 0.7);
+    c += uLowLight * dark * 0.06;
   }
 
   // --- exposure / white balance
@@ -102,14 +140,22 @@ void main() {
   c -= uBlacks * (1.0 - smoothstep(0.0, 0.28, l)) * 0.4;
   c += uBrightness * 0.5;
 
-  // --- color
+  // --- color (skin-tone protection reduces vibrance/sat on skin)
   l = luma(c);
+  float skin = skinMask(c) * uSkinProtect;
   float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
-  c = mix(vec3(l), c, 1.0 + uVibrance * (1.0 - sat));
-  c = mix(vec3(l), c, 1.0 + uSaturation);
+  float vib = uVibrance * (1.0 - skin);
+  float satAmt = uSaturation * (1.0 - skin * 0.7);
+  c = mix(vec3(l), c, 1.0 + vib * (1.0 - sat));
+  c = mix(vec3(l), c, 1.0 + satAmt);
   if (abs(uHue) > 0.001) c = hueShift(c, uHue);
   c = clamp(c, 0.0, 1.0);
   c = pow(c, vec3(1.0 / max(uGamma, 0.05)));
+
+  // --- per-channel lift / gamma / gain (curves)
+  c = clamp(c + uLift * (1.0 - c), 0.0, 1.0);
+  c = pow(c, 1.0 / max(uGammaC, vec3(0.05)));
+  c = c * uGain;
 
   // --- sharpness (unsharp mask)
   if (uSharp > 0.001) {
@@ -120,12 +166,25 @@ void main() {
     c += (c - n) * uSharp * 2.2;
   }
 
-  // --- background blur (person mask)
+  // --- background blur / replace (person mask)
   if (uBlurOn > 0.5) {
     float m = texture(uMask, uv).r;
     float person = smoothstep(0.30, 0.70, m);
-    vec3 blurred = blurSample(uv);
-    c = mix(blurred, c, person);
+    if (uBgOn > 0.5 && uBgHas > 0.5) {
+      vec2 bgUv = (vUv - 0.5) * uBgFit + 0.5;
+      vec3 bg = texture(uBg, bgUv).rgb;
+      c = mix(bg, c, person);
+    } else {
+      vec3 blurred = blurSample(uv);
+      c = mix(blurred, c, person);
+    }
+  }
+
+  // --- LUT (applied to the graded image)
+  if (uLutOn > 0.5) {
+    float h = 0.5 / uLutSize;
+    vec3 coord = clamp(c, 0.0, 1.0) * (1.0 - 1.0 / uLutSize) + h;
+    c = texture(uLut, coord).rgb;
   }
 
   // --- vignette / grain
@@ -138,7 +197,10 @@ void main() {
     c += (g - 0.5) * uGrain * 0.16;
   }
 
-  outColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+  c = clamp(c, 0.0, 1.0);
+  // divider line for split compare
+  if (uSplit > 0.0 && abs(vUv.x - uSplit) < 0.0015) c = vec3(1.0);
+  outColor = vec4(c, 1.0);
 }`;
 
 function compile(gl, type, src) {
@@ -181,25 +243,40 @@ export class GlPipeline {
 
     this.u = {};
     const names = [
-      'uFrame', 'uMask', 'uFit', 'uCropCenter', 'uCropScale', 'uMirror', 'uRotate',
+      'uFrame', 'uMask', 'uBg', 'uLut', 'uFit', 'uCropCenter', 'uCropScale', 'uMirror', 'uRotate',
       'uTexel', 'uAspect', 'uExposure', 'uBrightness', 'uContrast', 'uHighlights',
       'uShadows', 'uWhites', 'uBlacks', 'uTemp', 'uTint', 'uHue', 'uSaturation',
       'uVibrance', 'uGamma', 'uSharp', 'uBlurOn', 'uVignette', 'uGrain', 'uTime',
-      'uBypass', 'uBlurRad', 'uFlipY'
+      'uBypass', 'uBlurRad', 'uFlipY', 'uBgOn', 'uBgHas', 'uBgFit', 'uSplit',
+      'uSkinProtect', 'uLowLight', 'uLift', 'uGammaC', 'uGain', 'uLutOn', 'uLutSize'
     ];
     for (const n of names) this.u[n] = gl.getUniformLocation(prog, n);
 
     this.frameTex = this.makeTexture();
     this.maskTex = this.makeTexture();
+    this.bgTex = this.makeTexture();
+    this.lutTex = gl.createTexture();
     gl.uniform1i(this.u.uFrame, 0);
     gl.uniform1i(this.u.uMask, 1);
+    gl.uniform1i(this.u.uBg, 2);
+    gl.uniform1i(this.u.uLut, 3);
 
     this.srcW = 0;
     this.srcH = 0;
+    this.bgW = 0;
+    this.bgH = 0;
     this.hasFrame = false;
     this.hasMask = false;
+    this.hasBg = false;
     this.readFlip = false;
     this.startTime = performance.now();
+    this.outFbo = null;
+    this.outTex = null;
+    this.outW = 0;
+    this.outH = 0;
+    this.smallFbo = null;
+    this.smallTex = null;
+    this._readBuf = null;
     gl.clearColor(0.086, 0.086, 0.102, 1);
   }
 
@@ -236,39 +313,53 @@ export class GlPipeline {
     this.hasMask = true;
   }
 
-  render() {
+  setBg(bitmap) {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.bgTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+    this.bgW = bitmap.width;
+    this.bgH = bitmap.height;
+    this.hasBg = true;
+  }
+
+  clearBg() { this.hasBg = false; }
+
+  /** Upload a .cube LUT as a 3D texture (RGB float). */
+  setLut(data, size) {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_3D, this.lutTex);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB16F, size, size, size, 0, gl.RGB, gl.FLOAT, data);
+    this.lutSize = size;
+  }
+
+  /** Set all uniforms for the current pipeline state. flip=true renders upright for display. */
+  _setUniforms(flip) {
     const gl = this.gl;
     const { adj, fx } = pipeline;
-    const cw = this.canvas.width;
-    const ch = this.canvas.height;
-    if (!this.hasFrame || cw === 0 || ch === 0) {
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      return;
-    }
-    gl.viewport(0, 0, cw, ch);
-    gl.useProgram(this.prog);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.frameTex);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.maskTex);
-
-    // aspect fit (contain) accounting for rotation
+    const cw = flip ? this.canvas.width : this.outW;
+    const ch = flip ? this.canvas.height : this.outH;
+    const rot = effRotate(fx);
     const srcAspect = this.srcW / this.srcH;
-    const rotated = fx.rotate % 2 === 1;
+    const rotated = rot % 2 === 1;
     const effAspect = rotated ? 1 / srcAspect : srcAspect;
     const dispAspect = cw / ch;
     const fitX = Math.min(1, effAspect / dispAspect);
     const fitY = Math.min(1, dispAspect / effAspect);
 
-    // Crop: manual pan/scan window takes priority; otherwise smoothed face zoom.
     let scaleX = 1, scaleY = 1, cx = 0.5, cy = 0.5;
     if (fx.cropOn) {
       const r = cropRegion(this.srcW, this.srcH, fx);
       scaleX = (r.w / this.srcW) / Math.max(fitX, 1e-6);
       scaleY = (r.h / this.srcH) / Math.max(fitY, 1e-6);
       cx = r.cx; cy = r.cy;
-      // Keep the shared smoothing state in sync so toggling back to face zoom
-      // starts from the current framing instead of jumping.
       pipeline.faceScale = 1;
       pipeline.faceCenter[0] = cx;
       pipeline.faceCenter[1] = cy;
@@ -278,8 +369,9 @@ export class GlPipeline {
       let targetCy = 0.5;
       if (fx.faceZoom && pipeline.faceTarget) {
         targetScale = 1 / Math.max(1, fx.faceZoomLevel);
+        const p = (fx.headroom ?? 30) / 100; // face position from top
         targetCx = pipeline.faceTarget[0];
-        targetCy = pipeline.faceTarget[1];
+        targetCy = pipeline.faceTarget[1] + targetScale * (p - 0.5);
         const half = targetScale / 2;
         targetCx = Math.min(1 - half, Math.max(half, targetCx));
         targetCy = Math.min(1 - half, Math.max(half, targetCy));
@@ -295,12 +387,14 @@ export class GlPipeline {
     }
 
     const blurPx = (fx.blurAmount / 100) * 26;
+    const bgMode = fx.bgMode || (fx.blurBg ? 'blur' : 'off');
+    const bgActive = bgMode !== 'off' && this.hasMask;
     const u = this.u;
     gl.uniform2f(u.uFit, fitX, fitY);
     gl.uniform2f(u.uCropCenter, cx, cy);
     gl.uniform2f(u.uCropScale, scaleX, scaleY);
     gl.uniform1f(u.uMirror, fx.mirror ? 1 : 0);
-    gl.uniform1i(u.uRotate, fx.rotate | 0);
+    gl.uniform1i(u.uRotate, rot);
     gl.uniform2f(u.uTexel, 1 / this.srcW, 1 / this.srcH);
     gl.uniform1f(u.uAspect, dispAspect);
     gl.uniform1f(u.uExposure, adj.exposure);
@@ -317,38 +411,135 @@ export class GlPipeline {
     gl.uniform1f(u.uVibrance, adj.vibrance);
     gl.uniform1f(u.uGamma, adj.gamma);
     gl.uniform1f(u.uSharp, adj.sharpness);
-    gl.uniform1f(u.uBlurOn, fx.blurBg && this.hasMask ? 1 : 0);
+    gl.uniform1f(u.uBlurOn, bgActive ? 1 : 0);
     gl.uniform2f(u.uBlurRad, blurPx / this.srcW, blurPx / this.srcH);
+    gl.uniform1f(u.uBgOn, bgMode === 'image' ? 1 : 0);
+    gl.uniform1f(u.uBgHas, this.hasBg ? 1 : 0);
+    // cover-fit the background image to the output aspect
+    if (this.hasBg && this.bgW) {
+      const ba = this.bgW / this.bgH;
+      const da = dispAspect;
+      const bx = ba > da ? da / ba : 1;
+      const by = ba > da ? 1 : ba / da;
+      gl.uniform2f(u.uBgFit, bx, by);
+    } else {
+      gl.uniform2f(u.uBgFit, 1, 1);
+    }
+    gl.uniform1f(u.uSplit, pipeline.splitCompare ? pipeline.splitPos : 0);
+    gl.uniform1f(u.uSkinProtect, adj.skinProtect || 0);
+    gl.uniform1f(u.uLowLight, adj.lowLight || 0);
+    gl.uniform3f(u.uLift, adj.liftR || 0, adj.liftG || 0, adj.liftB || 0);
+    gl.uniform3f(u.uGammaC, adj.gammaR || 1, adj.gammaG || 1, adj.gammaB || 1);
+    gl.uniform3f(u.uGain, adj.gainR || 1, adj.gainG || 1, adj.gainB || 1);
+    gl.uniform1f(u.uLutOn, pipeline.lutOn && pipeline.lut ? 1 : 0);
+    gl.uniform1f(u.uLutSize, this.lutSize || 33);
     gl.uniform1f(u.uVignette, fx.vignette);
     gl.uniform1f(u.uGrain, fx.grain);
     gl.uniform1f(u.uTime, (performance.now() - this.startTime) / 1000);
     gl.uniform1f(u.uBypass, pipeline.bypass ? 1 : 0);
-    // ImageBitmap uploads ignore UNPACK_FLIP_Y_WEBGL on this Chromium, so the
-    // texture arrives top-down (v=0 = image top). Flip sampling here so the
-    // on-screen preview is upright; readRgba()'s CPU flip then yields a
-    // top-down upright buffer for the virtual camera, recordings and snapshots.
-    gl.uniform1f(u.uFlipY, 1);
+    gl.uniform1f(u.uFlipY, flip ? 1 : 0);
+  }
 
+  _bindTextures() {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.frameTex);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.maskTex);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.bgTex);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_3D, this.lutTex);
+  }
+
+  /** Display pass — upright on the canvas. */
+  render() {
+    const gl = this.gl;
+    const cw = this.canvas.width;
+    const ch = this.canvas.height;
+    if (!this.hasFrame || cw === 0 || ch === 0) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      return;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, cw, ch);
+    gl.useProgram(this.prog);
+    this._bindTextures();
+    this._setUniforms(true);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  readRgba() {
+  _ensureOutput(w, h) {
     const gl = this.gl;
-    const w = this.canvas.width;
-    const h = this.canvas.height;
-    const n = w * h * 4;
-    if (!this._readBuf || this._readBuf.length !== n) {
-      this._readBuf = new Uint8Array(n);
-      this._flipBuf = new Uint8Array(n);
+    if (this.outFbo && this.outW === w && this.outH === h) return;
+    if (this.outFbo) { gl.deleteFramebuffer(this.outFbo); gl.deleteTexture(this.outTex); }
+    this.outW = w; this.outH = h;
+    this.outTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.outTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    this.outFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.outFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.outTex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this._readBuf = new Uint8Array(w * h * 4);
+  }
+
+  /**
+   * Zero-copy output readback for the virtual camera. Renders a non-flipped pass
+   * into an FBO so the bottom-up readPixels result is already top-down upright —
+   * no per-frame CPU flip copy. Returns a Uint8Array (RGBA, top-down).
+   */
+  renderToOutput(w, h) {
+    const gl = this.gl;
+    if (!this.hasFrame) return null;
+    this._ensureOutput(w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.outFbo);
+    gl.viewport(0, 0, w, h);
+    gl.useProgram(this.prog);
+    this._bindTextures();
+    this._setUniforms(false);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, this._readBuf);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return this._readBuf;
+  }
+
+  /** Downsampled bypass sample for histogram / waveform scopes (96x54). */
+  sampleSmall() {
+    const gl = this.gl;
+    if (!this.hasFrame) return null;
+    const w = 96, h = 54;
+    if (!this.smallFbo) {
+      this.smallTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.smallTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      this.smallFbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.smallFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.smallTex, 0);
+      this._smallBuf = new Uint8Array(w * h * 4);
     }
-    const buf = this._readBuf;
-    const out = this._flipBuf;
-    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
-    // readPixels is bottom-up; flip to top-down for the virtual camera.
-    const row = w * 4;
-    for (let y = 0; y < h; y++) {
-      out.set(buf.subarray((h - 1 - y) * row, (h - y) * row), y * row);
-    }
-    return out;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.smallFbo);
+    gl.viewport(0, 0, w, h);
+    gl.useProgram(this.prog);
+    this._bindTextures();
+    this._setUniforms(true);
+    // Scopes sample the RAW frame: neutralize fit/crop/rotate/mirror, bypass grading.
+    const u = this.u;
+    gl.uniform2f(u.uFit, 1, 1);
+    gl.uniform2f(u.uCropScale, 1, 1);
+    gl.uniform2f(u.uCropCenter, 0.5, 0.5);
+    gl.uniform1i(u.uRotate, 0);
+    gl.uniform1f(u.uMirror, 0);
+    gl.uniform1f(u.uBypass, 1);
+    gl.uniform1f(u.uSplit, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, this._smallBuf);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { data: this._smallBuf, w, h };
   }
 }

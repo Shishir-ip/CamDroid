@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
@@ -21,10 +22,12 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,13 +36,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
@@ -53,19 +55,11 @@ import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -85,6 +79,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -97,132 +92,66 @@ import com.shishir.camdroid.admin.LockAdmin
 import com.shishir.camdroid.engine.CameraEngine
 import com.shishir.camdroid.engine.CameraService
 import com.shishir.camdroid.engine.EngineState
+import com.shishir.camdroid.engine.Pairing
+import com.shishir.camdroid.util.UpdateInfo
 import kotlinx.coroutines.delay
+import java.net.URLEncoder
 import kotlin.math.roundToInt
 
 @Composable
-fun MainScreen(onSettings: () -> Unit) {
+fun MainScreen(onSettings: () -> Unit, update: UpdateInfo?, onDismissUpdate: () -> Unit) {
     val state by CameraEngine.state.collectAsState()
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    var showQr by remember { mutableStateOf(false) }
-    var previewView by remember { mutableStateOf<PreviewView?>(null) }
-    var focusPoint by remember { mutableStateOf<Offset?>(null) }
-    var focusTick by remember { mutableStateOf(0L) }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
-    ) {
-        Spacer(Modifier.height(8.dp))
-        TopBar(state, onSettings, onStop = { CameraService.stop(context) }, onStart = { CameraService.start(context) })
-        Spacer(Modifier.height(12.dp))
-
-        // ------------------------------------------------ preview
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(24.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-        ) {
-            if (state.running) {
-                AndroidView(
-                    factory = { ctx ->
-                        PreviewView(ctx).apply {
-                            scaleType = PreviewView.ScaleType.FILL_CENTER
-                            previewView = this
-                            CameraEngine.attachPreview(surfaceProvider)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    onRelease = { CameraEngine.attachPreview(null) }
+    BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding()) {
+        if (maxWidth > maxHeight) {
+            // Landscape: preview left, scrollable cards right — nothing clips.
+            Row(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                PreviewPane(
+                    state,
+                    Modifier.weight(1.2f).fillMaxHeight().padding(vertical = 8.dp)
                 )
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTapGestures { off ->
-                                focusPoint = off
-                                focusTick = System.currentTimeMillis()
-                                previewView?.meteringPointFactory
-                                    ?.createPoint(off.x, off.y)
-                                    ?.let { CameraEngine.focus(it) }
-                            }
-                        }
-                        .pointerInput(Unit) {
-                            detectTransformGestures { _, _, zoom, _ ->
-                                val s = CameraEngine.state.value
-                                CameraEngine.setZoom((s.zoom * zoom).coerceIn(s.minZoom, s.maxZoom))
-                            }
-                        }
-                )
-                FocusRing(focusPoint, focusTick)
-                Row(
-                    Modifier.align(Alignment.TopStart).padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OverlayChip("${state.width}×${state.height}")
-                    OverlayChip("${state.fps} fps")
-                }
-                Row(Modifier.align(Alignment.TopEnd).padding(12.dp)) {
-                    OverlayChip("${state.clients}", icon = {
-                        Icon(Icons.Rounded.Person, null, Modifier.size(12.dp), tint = Color.White)
-                    })
-                }
-                Row(Modifier.align(Alignment.BottomStart).padding(12.dp)) {
-                    OverlayChip(state.lensLabel.ifEmpty { "Camera" })
-                }
-                if (state.torchAvailable) {
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            CameraEngine.setTorch(!state.torchOn)
-                        },
-                        shape = CircleShape,
-                        color = if (state.torchOn) Color.White else Color.Black.copy(alpha = 0.45f),
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).size(44.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                if (state.torchOn) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
-                                null,
-                                tint = if (state.torchOn) Color.Black else Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-            } else {
+                Spacer(Modifier.width(12.dp))
                 Column(
-                    Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())
                 ) {
-                    if (state.error != null) {
-                        Text(state.error!!, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
-                        Spacer(Modifier.height(12.dp))
-                    }
-                    Button(onClick = { CameraService.start(context) }) {
-                        Icon(Icons.Rounded.PlayCircle, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Start streaming")
-                    }
+                    Spacer(Modifier.height(8.dp))
+                    TopBar(state, onSettings, onStop = { CameraService.stop(context) }, onStart = { CameraService.start(context) })
+                    UpdateBanner(update, onSettings, onDismissUpdate)
+                    Spacer(Modifier.height(12.dp))
+                    StatsRow(state)
+                    Spacer(Modifier.height(12.dp))
+                    ConnectionCard(state)
+                    Spacer(Modifier.height(12.dp))
+                    StatusCard(state)
+                    Spacer(Modifier.height(12.dp))
+                    LockSection()
+                    Spacer(Modifier.height(28.dp))
                 }
             }
+        } else {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+            ) {
+                Spacer(Modifier.height(8.dp))
+                TopBar(state, onSettings, onStop = { CameraService.stop(context) }, onStart = { CameraService.start(context) })
+                UpdateBanner(update, onSettings, onDismissUpdate)
+                Spacer(Modifier.height(12.dp))
+                PreviewPane(state, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                Spacer(Modifier.height(12.dp))
+                StatsRow(state)
+                Spacer(Modifier.height(12.dp))
+                ConnectionCard(state)
+                Spacer(Modifier.height(12.dp))
+                StatusCard(state)
+                Spacer(Modifier.height(12.dp))
+                LockSection()
+                Spacer(Modifier.height(28.dp))
+            }
         }
-
-        Spacer(Modifier.height(12.dp))
-        StatsRow(state)
-        Spacer(Modifier.height(12.dp))
-        ConnectionCard(state, showQr) { showQr = !showQr }
-        Spacer(Modifier.height(12.dp))
-        StatusCard(state)
-        Spacer(Modifier.height(12.dp))
-        LockSection()
-        Spacer(Modifier.height(28.dp))
     }
 }
 
@@ -281,7 +210,165 @@ private fun LivePill(live: Boolean) {
     }
 }
 
-// ------------------------------------------------------------------ preview helpers
+// ------------------------------------------------------------------ update banner
+
+@Composable
+private fun UpdateBanner(update: UpdateInfo?, onSettings: () -> Unit, onDismiss: () -> Unit) {
+    if (update == null) return
+    Spacer(Modifier.height(12.dp))
+    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Update available", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Version ${update.version}", fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Button(onClick = onSettings) { Text("Update", fontSize = 12.sp) }
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Rounded.Close, "Dismiss", Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ preview
+
+@Composable
+private fun PreviewPane(state: EngineState, modifier: Modifier) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var previewView by remember { mutableStateOf<PreviewView?>(null) }
+    var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var focusTick by remember { mutableStateOf(0L) }
+    var adminActive by remember { mutableStateOf(isAdminActive(context)) }
+    val lifecycle = LocalLifecycleOwner.current
+    DisposableEffect(lifecycle) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) adminActive = isAdminActive(context)
+        }
+        lifecycle.lifecycle.addObserver(obs)
+        onDispose { lifecycle.lifecycle.removeObserver(obs) }
+    }
+
+    Box(
+        modifier
+            .clip(RoundedCornerShape(24.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        if (state.running) {
+            AndroidView(
+                factory = { ctx ->
+                    PreviewView(ctx).apply {
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                        previewView = this
+                        CameraEngine.attachPreview(surfaceProvider)
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+                onRelease = { CameraEngine.attachPreview(null) }
+            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures { off ->
+                            focusPoint = off
+                            focusTick = System.currentTimeMillis()
+                            previewView?.meteringPointFactory
+                                ?.createPoint(off.x, off.y)
+                                ?.let { CameraEngine.focus(it) }
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, _, zoom, _ ->
+                            val s = CameraEngine.state.value
+                            CameraEngine.setZoom((s.zoom * zoom).coerceIn(s.minZoom, s.maxZoom))
+                        }
+                    }
+            )
+            FocusRing(focusPoint, focusTick)
+            Row(
+                Modifier.align(Alignment.TopStart).padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OverlayChip("${state.width}×${state.height}")
+                OverlayChip("${state.fps} fps")
+            }
+            Row(Modifier.align(Alignment.TopEnd).padding(12.dp)) {
+                OverlayChip("${state.clients}", icon = {
+                    Icon(Icons.Rounded.Person, null, Modifier.size(12.dp), tint = Color.White)
+                })
+            }
+            Row(Modifier.align(Alignment.BottomStart).padding(12.dp)) {
+                OverlayChip(state.lensLabel.ifEmpty { "Camera" })
+            }
+            Row(
+                Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (adminActive) {
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            triggerLock(context)
+                        },
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.45f),
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.Lock, "Lock screen",
+                                tint = Color.White, modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+                if (state.torchAvailable) {
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            CameraEngine.setTorch(!state.torchOn)
+                        },
+                        shape = CircleShape,
+                        color = if (state.torchOn) Color.White else Color.Black.copy(alpha = 0.45f),
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                if (state.torchOn) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
+                                null,
+                                tint = if (state.torchOn) Color.Black else Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Column(
+                Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (state.error != null) {
+                    Text(state.error!!, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                    Spacer(Modifier.height(12.dp))
+                }
+                Button(onClick = { CameraService.start(context) }) {
+                    Icon(Icons.Rounded.PlayCircle, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Start streaming")
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun OverlayChip(text: String, icon: (@Composable () -> Unit)? = null) {
@@ -351,9 +438,14 @@ private fun StatTile(modifier: Modifier, value: String, label: String) {
 // ------------------------------------------------------------------ connection
 
 @Composable
-private fun ConnectionCard(state: EngineState, showQr: Boolean, onQr: () -> Unit) {
+private fun ConnectionCard(state: EngineState) {
     val context = LocalContext.current
+    var showQr by remember { mutableStateOf(false) }
     val url = "http://${state.ip}:${state.port}"
+    val code = Pairing.code(context)
+    val token = Pairing.token(context)
+    val pairUrl = "camdroid://pair?ip=${state.ip}&port=${state.port}&token=$token&name=" +
+        URLEncoder.encode(Build.MODEL, "UTF-8")
     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -367,18 +459,40 @@ private fun ConnectionCard(state: EngineState, showQr: Boolean, onQr: () -> Unit
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("CamDroid", url))
                 }) { Icon(Icons.Rounded.ContentCopy, "Copy", Modifier.size(18.dp)) }
-                IconButton(onClick = onQr) { Icon(Icons.Rounded.QrCode2, "QR", Modifier.size(20.dp)) }
+                IconButton(onClick = { showQr = !showQr }) { Icon(Icons.Rounded.QrCode2, "QR", Modifier.size(20.dp)) }
             }
             AnimatedVisibility(visible = showQr) {
                 Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
                     Surface(color = Color.White, shape = RoundedCornerShape(12.dp)) {
                         androidx.compose.foundation.Image(
-                            qrImage(url, 480), null,
+                            qrImage(pairUrl, 480), null,
                             Modifier.padding(10.dp).size(170.dp)
                         )
                     }
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "PAIRING CODE", fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        code, fontFamily = FontFamily.Monospace, fontSize = 22.sp,
+                        letterSpacing = 4.sp, fontWeight = FontWeight.SemiBold
+                    )
+                }
+                IconButton(onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("CamDroid", code))
+                }) { Icon(Icons.Rounded.ContentCopy, "Copy code", Modifier.size(18.dp)) }
+            }
+            Text(
+                "Scan this in the PC app (Link → Scan QR) or type the code.",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             HorizontalDivider(Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Usb, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -447,6 +561,21 @@ private fun InfoRow(label: String, value: String) {
 
 // ------------------------------------------------------------------ lock
 
+private fun triggerLock(context: Context) {
+    try {
+        if (CameraEngine.isRunning()) {
+            // Reliable path: the foreground service verifies the screen
+            // actually went off and retries if needed.
+            context.startService(
+                Intent(context, CameraService::class.java)
+                    .setAction(CameraService.ACTION_LOCK)
+            )
+        } else {
+            context.getSystemService(DevicePolicyManager::class.java).lockNow()
+        }
+    } catch (_: Exception) {}
+}
+
 @Composable
 private fun LockSection() {
     val context = LocalContext.current
@@ -467,18 +596,7 @@ private fun LockSection() {
                 Button(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        try {
-                            if (CameraEngine.isRunning()) {
-                                // Reliable path: the foreground service verifies the
-                                // screen actually went off and retries if needed.
-                                context.startService(
-                                    Intent(context, CameraService::class.java)
-                                        .setAction(CameraService.ACTION_LOCK)
-                                )
-                            } else {
-                                context.getSystemService(DevicePolicyManager::class.java).lockNow()
-                            }
-                        } catch (_: Exception) {}
+                        triggerLock(context)
                     },
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     shape = RoundedCornerShape(14.dp)

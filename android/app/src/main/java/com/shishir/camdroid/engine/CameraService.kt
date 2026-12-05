@@ -21,6 +21,7 @@ import androidx.lifecycle.lifecycleScope
 import com.shishir.camdroid.MainActivity
 import com.shishir.camdroid.R
 import com.shishir.camdroid.admin.LockAdmin
+import com.shishir.camdroid.util.Log
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -34,6 +35,8 @@ class CameraService : LifecycleService() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var started = false
+    private var micType = false
+    private var lastText = "Starting camera…"
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
@@ -41,6 +44,8 @@ class CameraService : LifecycleService() {
         createChannel()
         // Let the HTTP server (/lock) and the PC trigger the reliable lock path.
         CameraEngine.lockHandler = { lockScreen() }
+        // Audio needs the microphone foreground-service type while recording.
+        CameraEngine.microphoneTypeHandler = { on -> updateForegroundType(on) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -54,18 +59,51 @@ class CameraService : LifecycleService() {
                 lockScreen()
                 return START_STICKY
             }
+            ACTION_SWITCH_LENS -> {
+                switchLens()
+                return START_STICKY
+            }
         }
         if (!started) {
             started = true
             ServiceCompat.startForeground(
-                this, NOTIF_ID, buildNotification("Starting camera…"),
-                if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
+                this, NOTIF_ID, buildNotification(lastText), foregroundType()
             )
             acquireLocks()
             CameraEngine.start(this, this)
             observeStats()
         }
         return START_STICKY
+    }
+
+    private fun switchLens() {
+        val s = CameraEngine.state.value
+        val lenses = s.lenses
+        if (lenses.isEmpty()) return
+        val idx = lenses.indexOfFirst { it.key() == s.lensId }
+        val next = lenses[(idx + 1) % lenses.size]
+        CameraEngine.setLens(next.key())
+    }
+
+    private fun foregroundType(): Int =
+        if (Build.VERSION.SDK_INT >= 29) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or
+                (if (micType) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
+        } else 0
+
+    /** Adds/removes the microphone FGS type; false if the OS refuses. */
+    private fun updateForegroundType(audio: Boolean): Boolean {
+        if (audio == micType) return true
+        if (!started) { micType = audio; return true }
+        return try {
+            micType = audio
+            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(lastText), foregroundType())
+            true
+        } catch (e: Exception) {
+            micType = false
+            Log.log("service", "microphone foreground type failed: ${e.message}")
+            false
+        }
     }
 
     private fun observeStats() {
@@ -76,8 +114,11 @@ class CameraService : LifecycleService() {
                 if (now - lastUpdate < 2000) return@collect
                 lastUpdate = now
                 if (!s.running) return@collect
-                val text = "${s.width}×${s.height} · ${s.fps} fps · ${s.clients} viewer" +
-                    if (s.clients == 1) "" else "s"
+                val lens = if (s.lensLabel.isNotEmpty()) "${s.lensLabel} · " else ""
+                val text = "$lens${s.width}×${s.height} · ${s.fps} fps · ${s.clients} viewer" +
+                    (if (s.clients == 1) "" else "s") +
+                    (if (s.audioOn) " · audio" else "")
+                lastText = text
                 val nm = getSystemService(NotificationManager::class.java)
                 nm.notify(NOTIF_ID, buildNotification(text))
             }
@@ -97,6 +138,10 @@ class CameraService : LifecycleService() {
             this, 2, Intent(this, CameraService::class.java).setAction(ACTION_LOCK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val lens = PendingIntent.getService(
+            this, 3, Intent(this, CameraService::class.java).setAction(ACTION_SWITCH_LENS),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_camdroid)
             .setContentTitle("CamDroid is streaming")
@@ -106,6 +151,7 @@ class CameraService : LifecycleService() {
             .setContentIntent(open)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(0, "Stop", stop)
+            .addAction(0, "Switch lens", lens)
         if (isAdminActive()) {
             builder.addAction(0, "Lock screen", lock)
         }
@@ -191,8 +237,10 @@ class CameraService : LifecycleService() {
         CameraEngine.lockHandler = null
         mainHandler.removeCallbacksAndMessages(null)
         CameraEngine.stop()
+        CameraEngine.microphoneTypeHandler = null
         releaseLocks()
         started = false
+        micType = false
         super.onDestroy()
     }
 
@@ -204,6 +252,7 @@ class CameraService : LifecycleService() {
     companion object {
         const val ACTION_STOP = "com.shishir.camdroid.STOP"
         const val ACTION_LOCK = "com.shishir.camdroid.LOCK"
+        const val ACTION_SWITCH_LENS = "com.shishir.camdroid.SWITCH_LENS"
         const val CHANNEL_ID = "camdroid_stream"
         const val NOTIF_ID = 42
 

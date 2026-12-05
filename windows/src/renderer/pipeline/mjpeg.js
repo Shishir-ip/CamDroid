@@ -1,6 +1,23 @@
 // Lowest-latency MJPEG client: parses the multipart stream incrementally and
 // emits complete JPEG frames as soon as the EOI marker arrives.
 
+// Pairing tokens per endpoint (host:port). USB/loopback needs none.
+const tokens = new Map();
+export function setAuthToken(host, port, token) {
+  const key = `${host}:${port}`;
+  if (token) tokens.set(key, token); else tokens.delete(key);
+}
+export function getAuthToken(host, port) { return tokens.get(`${host}:${port}`) || null; }
+function authHeaders(host, port) {
+  const t = getAuthToken(host, port);
+  return t ? { 'X-CamDroid-Token': t } : {};
+}
+export function withToken(url, host, port) {
+  const t = getAuthToken(host, port);
+  if (!t) return url;
+  return url + (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(t);
+}
+
 function indexOfPair(buf, b0, b1, from) {
   for (let i = from; i < buf.length - 1; i++) {
     if (buf[i] === b0 && buf[i + 1] === b1) return i;
@@ -95,13 +112,16 @@ export async function sendSet(host, port, obj) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 4000);
   try {
-    await fetch(`http://${host}:${port}/set`, {
+    const resp = await fetch(`http://${host}:${port}/set`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders(host, port) },
       body: JSON.stringify(obj),
       signal: ctrl.signal
     });
+    if (resp.status === 401) return { ok: false, error: 'pairing required' };
+    return await resp.json().catch(() => ({ ok: true }));
   } catch {
+    return { ok: false, error: 'unreachable' };
   } finally {
     clearTimeout(t);
   }
@@ -112,10 +132,51 @@ export async function lockPhone(host, port) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 4000);
   try {
-    const resp = await fetch(`http://${host}:${port}/lock`, { method: 'POST', signal: ctrl.signal });
+    const resp = await fetch(`http://${host}:${port}/lock`, {
+      method: 'POST',
+      headers: authHeaders(host, port),
+      signal: ctrl.signal
+    });
+    if (resp.status === 401) return { ok: false, error: 'pairing required' };
     return await resp.json();
   } catch {
     return { ok: false };
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/** Exchange the 6-digit pairing code for a token. */
+export async function pairPhone(host, port, code) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const resp = await fetch(`http://${host}:${port}/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+      signal: ctrl.signal
+    });
+    const j = await resp.json();
+    if (j.ok && j.token) { setAuthToken(host, port, j.token); return { ok: true, token: j.token }; }
+    return { ok: false, error: j.error || 'Wrong code' };
+  } catch (e) {
+    return { ok: false, error: 'Could not reach the phone' };
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/** Fetch the phone's log ring buffer (for the bundled diagnostics export). */
+export async function fetchPhoneLog(host, port) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const resp = await fetch(`http://${host}:${port}/log`, { headers: authHeaders(host, port), signal: ctrl.signal });
+    if (!resp.ok) return null;
+    return await resp.text();
+  } catch {
+    return null;
   } finally {
     clearTimeout(t);
   }

@@ -1,10 +1,15 @@
 package com.shishir.camdroid.ui
 
 import android.app.admin.DevicePolicyManager
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -43,18 +48,26 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.shishir.camdroid.BuildConfig
 import com.shishir.camdroid.admin.LockAdmin
 import com.shishir.camdroid.engine.CameraEngine
+import com.shishir.camdroid.engine.Pairing
+import com.shishir.camdroid.util.Log
+import com.shishir.camdroid.util.Update
+import com.shishir.camdroid.util.UpdateInfo
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(themeMode: String, onTheme: (String) -> Unit, onBack: () -> Unit) {
@@ -95,6 +108,48 @@ fun SettingsScreen(themeMode: String, onTheme: (String) -> Unit, onBack: () -> U
                 ThemeChip("Dark", Icons.Rounded.DarkMode, themeMode == "dark") { onTheme("dark") }
                 ThemeChip("Light", Icons.Rounded.LightMode, themeMode == "light") { onTheme("light") }
             }
+        }
+        Spacer(Modifier.height(12.dp))
+
+        // Pairing & security
+        SettingsCard {
+            SectionLabel("Pairing & security")
+            Spacer(Modifier.height(6.dp))
+            var code by remember { mutableStateOf(Pairing.code(context)) }
+            var requirePairing by remember { mutableStateOf(Pairing.requirePairing(context)) }
+            Text(
+                code, fontFamily = FontFamily.Monospace, fontSize = 22.sp,
+                letterSpacing = 4.sp, fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Require pairing for Wi-Fi", fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.weight(1f))
+                Switch(checked = requirePairing, onCheckedChange = {
+                    requirePairing = it
+                    Pairing.setRequirePairing(context, it)
+                })
+            }
+            Text(
+                "USB connections are always trusted.",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = {
+                    Pairing.regenerate(context)
+                    code = Pairing.code(context)
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Regenerate code") }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Regenerating disconnects paired PCs — they must pair again with the new code.",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
         Spacer(Modifier.height(12.dp))
 
@@ -200,6 +255,46 @@ fun SettingsScreen(themeMode: String, onTheme: (String) -> Unit, onBack: () -> U
                 Spacer(Modifier.weight(1f))
                 Switch(checked = engineState.keepScreenOn, onCheckedChange = { CameraEngine.setKeepScreenOn(it) })
             }
+            Spacer(Modifier.height(10.dp))
+            var micGranted by remember {
+                mutableStateOf(
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                )
+            }
+            val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+                micGranted = it
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("Microphone access", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        if (micGranted) "Granted — the PC can stream and record the phone mic."
+                        else "Needed to stream the phone microphone to the PC.",
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (!micGranted) {
+                    OutlinedButton(onClick = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }) {
+                        Text("Enable", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+
+        // Diagnostics
+        SettingsCard {
+            SectionLabel("Diagnostics")
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Export a debug log (camera, server, pairing and codec events) to share when something goes wrong.",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = { Log.exportAndShare(context) },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Export logs") }
         }
         Spacer(Modifier.height(12.dp))
 
@@ -210,7 +305,10 @@ fun SettingsScreen(themeMode: String, onTheme: (String) -> Unit, onBack: () -> U
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text("CamDroid", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Version 1.3.1", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "Version ${BuildConfig.VERSION_NAME}", fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
             HorizontalDivider(Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
@@ -232,6 +330,43 @@ fun SettingsScreen(themeMode: String, onTheme: (String) -> Unit, onBack: () -> U
                 Icon(Icons.Rounded.Code, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("GitHub — source & updates")
+            }
+            Spacer(Modifier.height(10.dp))
+            var updateState by remember { mutableStateOf("idle") }
+            var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+            val scope = rememberCoroutineScope()
+            OutlinedButton(
+                onClick = {
+                    updateState = "checking"
+                    scope.launch {
+                        val u = Update.check()
+                        updateInfo = u
+                        updateState = if (u != null) "available" else "uptodate"
+                    }
+                },
+                enabled = updateState != "checking",
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    when (updateState) {
+                        "checking" -> "Checking…"
+                        "uptodate" -> "Up to date"
+                        "available" -> "Update available"
+                        else -> "Check for updates"
+                    }
+                )
+            }
+            if (updateState == "available" && updateInfo != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Version ${updateInfo!!.version} is available.",
+                    fontSize = 13.sp, fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { updateInfo?.let { Update.downloadAndInstall(context, it) } },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Download & install") }
             }
             Spacer(Modifier.height(10.dp))
             Text(

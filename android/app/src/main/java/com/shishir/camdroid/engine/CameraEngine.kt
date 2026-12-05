@@ -1,12 +1,15 @@
 package com.shishir.camdroid.engine
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.RggbChannelVector
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -32,6 +35,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.lifecycle.LifecycleOwner
+import com.shishir.camdroid.util.Log
 import com.shishir.camdroid.util.Net
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -94,7 +98,16 @@ data class EngineState(
     val ip: String = "",
     val port: Int = 8765,
     val startedAt: Long = 0L,
-    val keepScreenOn: Boolean = false
+    val keepScreenOn: Boolean = false,
+    val wbMode: String = "auto",        // auto | manual
+    val wbTemp: Int = 5500,             // Kelvin, 2500..10000
+    val wbSupported: Boolean = false,
+    val antibanding: String = "auto",   // auto | 50 | 60 | off
+    val netSlow: Boolean = false,
+    val audioOn: Boolean = false,
+    val audioAvailable: Boolean = false,
+    val codec: String = "mjpeg",        // mjpeg | h264
+    val h264Available: Boolean = false
 )
 
 /**
@@ -167,10 +180,63 @@ object CameraEngine {
     private var lastEncode = 0L
     private var bindRetries = 0
 
+    // White balance / anti-flicker (PC-controlled, persisted).
+    private var wbMode = "auto"
+    private var wbTemp = 5500
+    private var wbSupported = false
+    private var antibanding = "auto"
+
+    // Smooth zoom ramp.
+    private var zoomCurrent = 1f
+    private var zoomAnimFrom = 1f
+    private var zoomAnimStart = 0L
+    private val zoomRunnable = object : Runnable {
+        override fun run() {
+            val cam = camera ?: return
+            val t = ((SystemClock.elapsedRealtime() - zoomAnimStart) / 250f).coerceIn(0f, 1f)
+            val eased = 1f - (1f - t) * (1f - t) // ease-out quad
+            val v = zoomAnimFrom + (zoomVal - zoomAnimFrom) * eased
+            zoomCurrent = v
+            try { cam.cameraControl.setZoomRatio(v) } catch (_: Exception) {}
+            state.update { it.copy(zoom = v) }
+            if (t < 1f) mainHandler.postDelayed(this, 16)
+        }
+    }
+
+    // Network-adaptive auto mode: send lag reported by MJPEG consumers.
+    @Volatile var lastFramePublishTs = 0L
+    private val lagWindow = ArrayDeque<Long>()
+    private var fastStreak = 0
+    private var netSlow = false
+
+    // Audio streaming.
+    private var audioOn = false
+    private var audioCapture: AudioCapture? = null
+    private val audioClients = AtomicInteger(0)
+
+    // H.264 codec path.
+    private var codec = "mjpeg"
+    private var h264: H264Encoder? = null
+    @Volatile var h264Rotation = 0
+    private val h264Lock = ReentrantLock()
+    private val h264Cond = h264Lock.newCondition()
+    private var latestH264: ByteArray? = null
+    private var h264Counter = 0L
+    private var lastSnapshotJpeg = 0L
+
     /** Set by CameraService so /lock and the PC use the reliable lock path. */
     var lockHandler: (() -> Unit)? = null
 
+    /**
+     * Set by CameraService: adds/removes the microphone foreground-service type.
+     * Returns false when the OS refuses (e.g. background start on Android 14).
+     */
+    var microphoneTypeHandler: ((Boolean) -> Boolean)? = null
+
+    fun context(): Context? = appContext
+
     fun setLockState(s: String) {
+        Log.log("lock", s)
         state.update { it.copy(lockState = s) }
     }
 
@@ -198,7 +264,11 @@ object CameraEngine {
             it.copy(
                 running = true, error = null, startedAt = System.currentTimeMillis(),
                 ip = Net.lanIp(), quality = quality, targetFps = targetFps,
-                orientation = orientationMode, latencyMode = latencyMode
+                orientation = orientationMode, latencyMode = latencyMode,
+                wbMode = wbMode, wbTemp = wbTemp, antibanding = antibanding,
+                codec = codec, h264Available = H264Encoder.isSupported(),
+                audioAvailable = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
             )
         }
         startOrientationListener(ctx)
@@ -212,7 +282,10 @@ object CameraEngine {
                 bind()
                 startStats()
                 discovery = Discovery(ctx).also { it.register(state.value.port) }
+                if (audioOn) setAudio(true)
+                Log.log("engine", "started ${resW}x$resH q$quality @ $targetFps fps, codec=$codec")
             } catch (e: Exception) {
+                Log.log("engine", "init failed: ${e.message}")
                 state.update { it.copy(error = e.message ?: "Camera init failed") }
             }
         }
@@ -221,6 +294,10 @@ object CameraEngine {
     fun stop() {
         if (!running) return
         running = false
+        mainHandler.removeCallbacks(zoomRunnable)
+        stopEncoder()
+        audioCapture?.stop()
+        audioCapture = null
         try { provider?.unbindAll() } catch (_: Exception) {}
         analysis?.clearAnalyzer()
         try { server?.stop() } catch (_: Exception) {}
@@ -240,12 +317,24 @@ object CameraEngine {
             latestJpeg = null
             frameCond.signalAll()
         }
+        h264Lock.withLock {
+            latestH264 = null
+            h264Cond.signalAll()
+        }
         clients.set(0)
+        audioClients.set(0)
+        synchronized(lagWindow) {
+            lagWindow.clear()
+            fastStreak = 0
+            netSlow = false
+        }
         val keep = state.value.keepScreenOn
         state.value = EngineState(
             captureWidth = resW, captureHeight = resH, quality = quality, targetFps = targetFps,
-            orientation = orientationMode, latencyMode = latencyMode, keepScreenOn = keep
+            orientation = orientationMode, latencyMode = latencyMode, keepScreenOn = keep,
+            wbMode = wbMode, wbTemp = wbTemp, antibanding = antibanding, codec = codec
         )
+        Log.log("engine", "stopped")
     }
 
     fun attachPreview(sp: Preview.SurfaceProvider?) {
@@ -311,8 +400,8 @@ object CameraEngine {
         val hot = thermalStatus >= 2 // THERMAL_STATUS_MODERATE or worse
         val lowBattery = s.battery in 0..19 && !s.charging
         val batteryRecovered = s.battery >= 25 || s.charging || s.battery < 0
-        if (hot || lowBattery) autoDown = true
-        else if (thermalStatus <= 1 && batteryRecovered) autoDown = false
+        if (hot || lowBattery || netSlow) autoDown = true
+        else if (thermalStatus <= 1 && batteryRecovered && !netSlow) autoDown = false
     }
 
     /** Applies the effective resolution/quality/fps for the current mode. */
@@ -454,6 +543,7 @@ object CameraEngine {
         val p = provider ?: return
         val o = owner ?: return
         try {
+            stopEncoder()
             p.unbindAll()
             analysis?.clearAnalyzer()
             val lens = currentLens
@@ -500,6 +590,7 @@ object CameraEngine {
             }
             afterBind()
         } catch (e: Exception) {
+            Log.log("engine", "bind failed: ${e.message}")
             state.update { it.copy(error = "Bind failed: ${e.message}") }
             // Recover from transient camera failures (camera briefly busy, etc.).
             if (running && bindRetries < 5) {
@@ -553,6 +644,8 @@ object CameraEngine {
             )
         }
         zoomVal = curZ
+        zoomCurrent = curZ
+        mainHandler.removeCallbacks(zoomRunnable)
         try { cam.cameraControl.enableTorch(torchOn && info.hasFlashUnit()) } catch (_: Exception) {}
         try { cam.cameraControl.setZoomRatio(zoomVal.coerceIn(minZ, maxZ)) } catch (_: Exception) {}
         if (es.isExposureCompensationSupported) {
@@ -580,15 +673,34 @@ object CameraEngine {
                 focusMode = focusMode, focusDistance = focusDistance, lockSupported = lockOk
             )
         }
-        applyFocusMode()
+        // Manual white balance needs AWB OFF + color-correction transform support.
+        val awbModes = try {
+            c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)
+        } catch (_: Exception) { null }
+        wbSupported = awbModes != null && awbModes.contains(CameraCharacteristics.CONTROL_AWB_MODE_OFF)
+        if (!wbSupported && wbMode == "manual") wbMode = "auto"
+        state.update {
+            it.copy(
+                wbSupported = wbSupported, wbMode = wbMode, wbTemp = wbTemp,
+                antibanding = antibanding
+            )
+        }
+        applyCamera2Options()
+        if (codec == "h264") startEncoder()
+        Log.log("engine", "bound lens=${currentLens?.label} ${resW}x$resH wb=$wbSupported")
     }
 
-    /** Applies auto / manual focus through Camera2 request options (no rebind). */
-    private fun applyFocusMode() {
+    /**
+     * Applies focus + white balance + anti-flicker through one Camera2 request
+     * options set (setCaptureRequestOptions replaces the previous set, so all
+     * manual controls must be combined here).
+     */
+    private fun applyCamera2Options() {
         val cam = camera ?: return
         try {
             val c2c = Camera2CameraControl.from(cam.cameraControl)
             val b = CaptureRequestOptions.Builder()
+            // Focus
             if (focusMode == "manual" && focusMaxDiopters > 0f) {
                 b.setCaptureRequestOption(
                     CaptureRequest.CONTROL_AF_MODE, CameraCharacteristics.CONTROL_AF_MODE_OFF
@@ -602,8 +714,71 @@ object CameraEngine {
                     CaptureRequest.CONTROL_AF_MODE, CameraCharacteristics.CONTROL_AF_MODE_CONTINUOUS_PICTURE
                 )
             }
+            // White balance. AWB OFF requires TRANSFORM_MATRIX color correction
+            // with a valid (identity) transform on many HALs (e.g. MediaTek);
+            // omitting the transform stalls the capture pipeline.
+            if (wbMode == "manual" && wbSupported) {
+                val x = (wbTemp.coerceIn(2500, 10000) - 5500) / 4500f
+                val gainR = (1f - 0.6f * x).coerceIn(0.5f, 3f)
+                val gainB = (1f + 0.6f * x).coerceIn(0.5f, 3f)
+                val one = android.util.Rational(1, 1)
+                val zero = android.util.Rational(0, 1)
+                val identity = android.hardware.camera2.params.ColorSpaceTransform(
+                    arrayOf(one, zero, zero, zero, one, zero, zero, zero, one)
+                )
+                b.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AWB_MODE, CameraCharacteristics.CONTROL_AWB_MODE_OFF
+                )
+                b.setCaptureRequestOption(
+                    CaptureRequest.COLOR_CORRECTION_MODE,
+                    CameraCharacteristics.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX
+                )
+                b.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_TRANSFORM, identity)
+                b.setCaptureRequestOption(
+                    CaptureRequest.COLOR_CORRECTION_GAINS, RggbChannelVector(gainR, 1f, 1f, gainB)
+                )
+            } else {
+                b.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AWB_MODE, CameraCharacteristics.CONTROL_AWB_MODE_AUTO
+                )
+                b.setCaptureRequestOption(
+                    CaptureRequest.COLOR_CORRECTION_MODE, CameraCharacteristics.COLOR_CORRECTION_MODE_FAST
+                )
+            }
+            // Anti-flicker
+            val ab = when (antibanding) {
+                "50" -> CameraCharacteristics.CONTROL_AE_ANTIBANDING_MODE_50HZ
+                "60" -> CameraCharacteristics.CONTROL_AE_ANTIBANDING_MODE_60HZ
+                "off" -> CameraCharacteristics.CONTROL_AE_ANTIBANDING_MODE_OFF
+                else -> CameraCharacteristics.CONTROL_AE_ANTIBANDING_MODE_AUTO
+            }
+            b.setCaptureRequestOption(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, ab)
             c2c.setCaptureRequestOptions(b.build())
         } catch (_: Exception) {}
+    }
+
+    fun setWbMode(mode: String) {
+        if (mode !in listOf("auto", "manual")) return
+        if (mode == "manual" && !wbSupported) return
+        wbMode = mode
+        appContext?.let { prefs(it).edit().putString("wbMode", mode).apply() }
+        state.update { it.copy(wbMode = mode) }
+        mainHandler.post { applyCamera2Options() }
+    }
+
+    fun setWbTemp(k: Int) {
+        wbTemp = k.coerceIn(2500, 10000)
+        appContext?.let { prefs(it).edit().putInt("wbTemp", wbTemp).apply() }
+        state.update { it.copy(wbTemp = wbTemp) }
+        mainHandler.post { if (wbMode == "manual") applyCamera2Options() }
+    }
+
+    fun setAntibanding(mode: String) {
+        if (mode !in listOf("auto", "50", "60", "off")) return
+        antibanding = mode
+        appContext?.let { prefs(it).edit().putString("antibanding", mode).apply() }
+        state.update { it.copy(antibanding = mode) }
+        mainHandler.post { applyCamera2Options() }
     }
 
     fun setFocusMode(mode: String) {
@@ -612,14 +787,14 @@ object CameraEngine {
         focusMode = mode
         appContext?.let { prefs(it).edit().putString("focusMode", mode).apply() }
         state.update { it.copy(focusMode = mode) }
-        mainHandler.post { applyFocusMode() }
+        mainHandler.post { applyCamera2Options() }
     }
 
     fun setFocusDistance(v: Float) {
         focusDistance = v.coerceIn(0f, 1f)
         appContext?.let { prefs(it).edit().putFloat("focusDistance", focusDistance).apply() }
         state.update { it.copy(focusDistance = focusDistance) }
-        mainHandler.post { if (focusMode == "manual") applyFocusMode() }
+        mainHandler.post { if (focusMode == "manual") applyCamera2Options() }
     }
 
     private fun defaultResolutions(): List<Size> = listOf(
@@ -631,24 +806,35 @@ object CameraEngine {
     private val analyzer = ImageAnalysis.Analyzer { image: ImageProxy ->
         try {
             if (!running) return@Analyzer
-            // No viewers: skip JPEG encoding entirely (camera + preview stay live).
-            // This keeps the phone cool while idle; the first viewer gets video
-            // within one frame interval of connecting.
-            if (clients.get() == 0) return@Analyzer
+            // No viewers (video or audio): skip encoding entirely (camera +
+            // preview stay live). This keeps the phone cool while idle; the
+            // first viewer gets video within one frame interval of connecting.
+            if (clients.get() == 0 && audioClients.get() == 0) return@Analyzer
             val now = SystemClock.elapsedRealtime()
             val minInterval = 1000L / targetFps.coerceAtLeast(1)
             if (now - lastEncode < minInterval) return@Analyzer
             lastEncode = now
             val rot = outputRotation()
-            val jpeg = Yuv.toJpegRotated(image, quality, rot)
-            publishFrame(jpeg)
+            h264Rotation = (rot / 90) % 4
+            val enc = h264
+            if (codec == "h264" && enc != null) {
+                enc.feed(Yuv.toNv21(image))
+                // Low-rate JPEG keeps /snapshot and the MJPEG fallback alive.
+                if (now - lastSnapshotJpeg >= 500) {
+                    lastSnapshotJpeg = now
+                    publishFrame(Yuv.toJpegRotated(image, quality, rot))
+                }
+            } else {
+                publishFrame(Yuv.toJpegRotated(image, quality, rot))
+            }
             val outW = if (rot % 180 == 0) image.width else image.height
             val outH = if (rot % 180 == 0) image.height else image.width
             val s = state.value
             if (outW != s.width || outH != s.height) {
                 state.update { it.copy(width = outW, height = outH) }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.log("analyzer", "error: ${e.javaClass.simpleName}: ${e.message}")
         } finally {
             image.close()
         }
@@ -658,6 +844,7 @@ object CameraEngine {
         frameLock.withLock {
             latestJpeg = jpeg
             frameCounter++
+            lastFramePublishTs = SystemClock.elapsedRealtime()
             frameCond.signalAll()
         }
         framesWindow.incrementAndGet()
@@ -681,6 +868,158 @@ object CameraEngine {
     fun frameId(): Long = frameLock.withLock { frameCounter }
     fun clientConnected() { clients.incrementAndGet(); state.update { it.copy(clients = clients.get()) } }
     fun clientDisconnected() { clients.decrementAndGet(); state.update { it.copy(clients = clients.get()) } }
+    fun audioClientConnected() { audioClients.incrementAndGet() }
+    fun audioClientDisconnected() { audioClients.decrementAndGet() }
+
+    /**
+     * Called by MJPEG consumers after each frame: how long the frame waited
+     * between being published and being picked up for sending. A slow socket
+     * makes reads lag, which grows this number.
+     */
+    fun reportSendLag(lagMs: Long) {
+        var changed = false
+        synchronized(lagWindow) {
+            lagWindow.addLast(lagMs)
+            while (lagWindow.size > 10) lagWindow.removeFirst()
+            if (!netSlow && lagWindow.size >= 10 && lagWindow.average() > 250) {
+                netSlow = true
+                changed = true
+                Log.log("net", "send lag high — auto mode stepping down")
+            }
+            if (lagMs < 120) {
+                fastStreak++
+                if (netSlow && fastStreak >= 20) {
+                    netSlow = false
+                    changed = true
+                    Log.log("net", "send lag recovered")
+                }
+            } else {
+                fastStreak = 0
+            }
+        }
+        if (changed) {
+            state.update { it.copy(netSlow = netSlow) }
+            mainHandler.post {
+                if (latencyMode == "auto") {
+                    evaluateAuto()
+                    applyEffective()
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- audio
+
+    fun awaitAudioChunk(lastId: Long, timeoutMs: Long): ByteArray? =
+        audioCapture?.awaitChunk(lastId, timeoutMs)
+
+    fun audioChunkId(): Long = audioCapture?.chunkId() ?: 0L
+
+    fun setAudio(on: Boolean) {
+        mainHandler.post {
+            if (on) {
+                val ctx = appContext
+                val granted = ctx != null &&
+                    ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    audioOn = false
+                    state.update { it.copy(audioOn = false, audioAvailable = false) }
+                    Log.log("audio", "cannot start: RECORD_AUDIO not granted")
+                    return@post
+                }
+                val typeOk = try { microphoneTypeHandler?.invoke(true) ?: true } catch (_: Exception) { false }
+                if (!typeOk) {
+                    audioOn = false
+                    state.update { it.copy(audioOn = false) }
+                    Log.log("audio", "microphone foreground type refused")
+                    return@post
+                }
+                if (audioCapture == null) audioCapture = AudioCapture()
+                val ok = audioCapture!!.start()
+                audioOn = ok
+                if (ok) {
+                    appContext?.let { prefs(it).edit().putBoolean("audioOn", true).apply() }
+                } else {
+                    try { microphoneTypeHandler?.invoke(false) } catch (_: Exception) {}
+                }
+                state.update { it.copy(audioOn = ok, audioAvailable = true) }
+            } else {
+                audioCapture?.stop()
+                audioCapture = null
+                audioOn = false
+                appContext?.let { prefs(it).edit().putBoolean("audioOn", false).apply() }
+                state.update { it.copy(audioOn = false) }
+                try { microphoneTypeHandler?.invoke(false) } catch (_: Exception) {}
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- h264
+
+    private fun startEncoder() {
+        stopEncoder()
+        if (codec != "h264" || !running) return
+        val enc = H264Encoder(
+            resW, resH, targetFps,
+            onFrame = { publishH264(it) },
+            onError = { msg -> mainHandler.post { fallbackToMjpeg(msg) } }
+        )
+        if (enc.start()) {
+            h264 = enc
+        } else {
+            fallbackToMjpeg("encoder unavailable")
+        }
+    }
+
+    private fun stopEncoder() {
+        h264?.stop()
+        h264 = null
+    }
+
+    private fun fallbackToMjpeg(msg: String) {
+        if (codec != "h264") return
+        codec = "mjpeg"
+        stopEncoder()
+        appContext?.let { prefs(it).edit().putString("codec", "mjpeg").apply() }
+        state.update { it.copy(codec = "mjpeg", error = "H.264 failed ($msg) — switched to MJPEG") }
+        Log.log("h264", "fallback to mjpeg: $msg")
+    }
+
+    fun setCodec(c: String) {
+        if (c !in listOf("mjpeg", "h264")) return
+        if (c == codec) return
+        codec = c
+        appContext?.let { prefs(it).edit().putString("codec", c).apply() }
+        state.update { it.copy(codec = c) }
+        mainHandler.post {
+            if (c == "h264") startEncoder() else stopEncoder()
+        }
+    }
+
+    private fun publishH264(data: ByteArray) {
+        h264Lock.withLock {
+            latestH264 = data
+            h264Counter++
+            h264Cond.signalAll()
+        }
+        framesWindow.incrementAndGet()
+        bytesWindow.addAndGet(data.size.toLong())
+    }
+
+    fun awaitH264(lastId: Long, timeoutMs: Long): ByteArray? {
+        h264Lock.withLock {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (h264Counter <= lastId) {
+                if (!running) return null
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 0) return null
+                h264Cond.await(remaining, TimeUnit.MILLISECONDS)
+            }
+            return latestH264
+        }
+    }
+
+    fun h264FrameId(): Long = h264Lock.withLock { h264Counter }
 
     // ---------------------------------------------------------------- stats
 
@@ -768,7 +1107,7 @@ object CameraEngine {
         for (r in s.resolutions) resolutions.put(JSONObject().put("w", r.width).put("h", r.height))
         return JSONObject()
             .put("app", "CamDroid")
-            .put("version", "1.3.0")
+            .put("version", com.shishir.camdroid.BuildConfig.VERSION_NAME)
             .put("model", Build.MODEL)
             .put("device", Build.DEVICE)
             .put("android", Build.VERSION.RELEASE)
@@ -806,6 +1145,17 @@ object CameraEngine {
             .put("battery", s.battery)
             .put("charging", s.charging)
             .put("uptimeMs", if (s.startedAt > 0) System.currentTimeMillis() - s.startedAt else 0)
+            .put("protocol", 2)
+            .put("pairingRequired", appContext?.let { Pairing.requirePairing(it) } ?: true)
+            .put("audioAvailable", appContext?.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+            .put("audioOn", s.audioOn)
+            .put("h264Available", s.h264Available)
+            .put("wbSupported", s.wbSupported)
+            .put("wbMode", s.wbMode)
+            .put("wbTemp", s.wbTemp)
+            .put("antibanding", s.antibanding)
+            .put("codec", s.codec)
+            .put("netSlow", s.netSlow)
     }
 
     fun handleSet(json: JSONObject): Boolean {
@@ -828,6 +1178,11 @@ object CameraEngine {
                 }
                 if (json.has("focusMode")) setFocusMode(json.getString("focusMode"))
                 if (json.has("focusDistance")) setFocusDistance(json.getDouble("focusDistance").toFloat())
+                if (json.has("wbMode")) setWbMode(json.getString("wbMode"))
+                if (json.has("wbTemp")) setWbTemp(json.getInt("wbTemp"))
+                if (json.has("antibanding")) setAntibanding(json.getString("antibanding"))
+                if (json.has("audio")) setAudio(json.getBoolean("audio"))
+                if (json.has("codec")) setCodec(json.getString("codec"))
             } catch (_: Exception) {}
         }
         return true
@@ -850,10 +1205,15 @@ object CameraEngine {
     }
 
     fun setZoom(v: Float) {
-        zoomVal = v
+        val s = state.value
+        val target = v.coerceIn(s.minZoom, s.maxZoom)
         mainHandler.post {
-            try { camera?.cameraControl?.setZoomRatio(v) } catch (_: Exception) {}
-            state.update { it.copy(zoom = v) }
+            // Retarget smoothly: ramp from the current actual zoom over ~250ms.
+            zoomAnimFrom = zoomCurrent
+            zoomVal = target
+            zoomAnimStart = SystemClock.elapsedRealtime()
+            mainHandler.removeCallbacks(zoomRunnable)
+            mainHandler.post(zoomRunnable)
         }
     }
 
@@ -940,6 +1300,11 @@ object CameraEngine {
         latencyMode = p.getString("mode", "normal") ?: "normal"
         focusMode = p.getString("focusMode", "auto") ?: "auto"
         focusDistance = p.getFloat("focusDistance", 0f)
+        wbMode = p.getString("wbMode", "auto") ?: "auto"
+        wbTemp = p.getInt("wbTemp", 5500).coerceIn(2500, 10000)
+        antibanding = p.getString("antibanding", "auto") ?: "auto"
+        codec = p.getString("codec", "mjpeg") ?: "mjpeg"
+        audioOn = p.getBoolean("audioOn", false)
         state.update { it.copy(keepScreenOn = p.getBoolean("keepScreenOn", false)) }
     }
 }

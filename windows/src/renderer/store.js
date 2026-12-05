@@ -14,15 +14,23 @@ export const DEFAULT_ADJ = {
   saturation: 0,      // -1..1
   vibrance: 0,        // -1..1
   gamma: 1,           // 0.5..2
-  sharpness: 0        // 0..1
+  sharpness: 0,       // 0..1
+  // Per-channel lift / gamma / gain (curves-style grading)
+  liftR: 0, liftG: 0, liftB: 0,     // -0.5..0.5
+  gammaR: 1, gammaG: 1, gammaB: 1,  // 0.5..2
+  gainR: 1, gainG: 1, gainB: 1,     // 0.5..2
+  skinProtect: 0,     // 0..1 — protects skin tones from vibrance/saturation
+  lowLight: 0         // 0..1 — temporal-free denoise + shadow lift for dark scenes
 };
 
 export const DEFAULT_FX = {
   blurBg: false,
   blurAmount: 50,     // 0..100
+  bgMode: 'off',      // off | blur | image  (image = virtual background)
   faceZoom: false,
   faceZoomLevel: 1.6, // 1..3
   faceSmooth: 60,     // 0..100
+  headroom: 30,       // 0..100 — face sits this far below the top (auto-framing)
   cropOn: false,
   cropZoom: 1.5,      // 1..4
   cropX: 0.5,         // normalized source-space center (GL y-up)
@@ -32,7 +40,9 @@ export const DEFAULT_FX = {
   grain: 0,           // 0..1
   mirror: false,
   rotate: 0,          // 0..3 (x90deg)
-  grid: false
+  grid: false,
+  gestures: false,    // hand-gesture control
+  smooth: false       // jitter-buffered preview pacing
 };
 
 export const PRESETS = {
@@ -42,22 +52,34 @@ export const PRESETS = {
   Cool: { temperature: -0.35, tint: 0.05, contrast: 0.08 },
   Cinematic: { contrast: 0.22, shadows: 0.18, highlights: 0.15, saturation: -0.12, temperature: 0.12, vignette: 0.35 },
   Mono: { saturation: -1, contrast: 0.15 },
-  'Low light': { exposure: 0.7, shadows: 0.4, brightness: 0.12, sharpness: 0.25 }
+  'Low light': { exposure: 0.7, shadows: 0.4, brightness: 0.12, sharpness: 0.25, lowLight: 0.6 }
 };
 
 export const pipeline = {
   adj: { ...DEFAULT_ADJ },
   fx: { ...DEFAULT_FX },
   bypass: false,
+  splitCompare: false,   // left = original, right = processed
+  splitPos: 0.5,
   // face crop (source-space center + scale), smoothed by the GL loop
   faceCenter: [0.5, 0.5],
   faceScale: 1,
   faceTarget: null, // [cx, cy] normalized or null
+  // rotation carried by the stream itself (H.264 path); added to fx.rotate
+  streamRotate: 0,
+  // virtual background image (ImageBitmap) + LUT (3D texture data)
+  bgImage: null,
+  lut: null,          // { data: Float32Array, size }
+  lutOn: false,
+  lutName: '',
   // stats written by the pipeline
-  stats: { fps: 0, decodeMs: 0, width: 0, height: 0 },
+  stats: { fps: 0, decodeMs: 0, width: 0, height: 0, latencyEst: 0, rtt: 0, jitter: 0 },
   // output
   vcamActive: false,
-  recording: false
+  recording: false,
+  // audio
+  audioOn: false,
+  audioMonitor: false
 };
 
 export function applyPreset(name) {
@@ -93,4 +115,9 @@ export function cropRegion(srcW, srcH, fx) {
   const cx = Math.min(1 - halfW, Math.max(halfW, fx.cropX ?? 0.5));
   const cy = Math.min(1 - halfH, Math.max(halfH, fx.cropY ?? 0.5));
   return { w, h, cx, cy };
+}
+
+/** Effective rotation = user rotation + stream-carried rotation. */
+export function effRotate(fx) {
+  return ((fx.rotate | 0) + (pipeline.streamRotate | 0)) % 4;
 }

@@ -151,7 +151,9 @@ async function pollAdb() {
     }
     const localPort = usbPorts.get(serial);
     const forwarded = await runAdb(['-s', serial, 'forward', '--no-rebind', `tcp:${localPort}`, `tcp:${PHONE_PORT}`]);
-    if (forwarded.code !== 0) { usbDevices.delete(serial); continue; }
+    // "cannot rebind existing socket" means the forward is already in place — OK.
+    const alreadyBound = /rebind/i.test(forwarded.err || '');
+    if (forwarded.code !== 0 && !alreadyBound) { usbDevices.delete(serial); continue; }
     try {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 1800);

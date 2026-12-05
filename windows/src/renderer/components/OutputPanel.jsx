@@ -1,11 +1,15 @@
 import React from 'react';
-import { Card, Toggle } from './controls.jsx';
+import { Card, Toggle, Select } from './controls.jsx';
 import Icon from './icons.jsx';
+import UpdateBanner from './UpdateBanner.jsx';
 
 export default function OutputPanel({
   vcam, onVcamToggle,
   recording, recSeconds, onRecordToggle, onSnapshot,
-  alwaysOnTop, setAlwaysOnTop, autoStart, setAutoStart
+  alwaysOnTop, setAlwaysOnTop, autoStart, setAutoStart,
+  audioOn, audioMonitor, setAudioMonitor,
+  recMode, setRecMode, hwEncSupported,
+  onExportLogs
 }) {
   const mm = String(Math.floor(recSeconds / 60)).padStart(2, '0');
   const ss = String(recSeconds % 60).padStart(2, '0');
@@ -14,6 +18,8 @@ export default function OutputPanel({
   return (
     <div>
       <div className="panel-title">Output</div>
+
+      <UpdateBanner />
 
       <Card title="Virtual webcam" icon={<Icon name="monitor" size={14} />}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
@@ -42,7 +48,28 @@ export default function OutputPanel({
         </div>
       </Card>
 
+      <Card title="Audio" icon={<Icon name="mic" size={14} />}>
+        <Toggle
+          label="Monitor phone mic"
+          sub={audioOn ? 'Play the phone microphone on this PC' : 'Enable the microphone on the Camera tab first'}
+          checked={audioMonitor}
+          onChange={setAudioMonitor}
+        />
+        <div className="hint">When recording, the phone mic is mixed in automatically if it is streaming.</div>
+      </Card>
+
       <Card title="Capture" icon={<Icon name="video" size={14} />}>
+        <div className="ctl">
+          <div className="ctl-head"><label>Recording format</label></div>
+          <Select
+            value={recMode}
+            options={[
+              { value: 'webm', label: 'WebM (VP9)' },
+              { value: 'mp4', label: hwEncSupported ? 'MP4 (H.264 hardware)' : 'MP4 (H.264)' }
+            ]}
+            onChange={setRecMode}
+          />
+        </div>
         <div className="btn-row">
           <button className={'btn ' + (recording ? 'danger' : 'primary')} onClick={onRecordToggle}>
             <Icon name={recording ? 'stop' : 'circle'} size={13} />
@@ -52,12 +79,22 @@ export default function OutputPanel({
             <Icon name="camera" size={13} />Snapshot
           </button>
         </div>
-        <div className="hint">Records the processed video (all effects included) as WebM. Snapshots save as PNG.</div>
+        <div className="hint">
+          Records the processed video (all effects included). MP4 uses the hardware encoder when available —
+          near-zero CPU load. Snapshots save as PNG.
+        </div>
       </Card>
 
       <Card title="Window" icon={<Icon name="pin" size={14} />}>
         <Toggle label="Always on top" checked={alwaysOnTop} onChange={setAlwaysOnTop} />
         <Toggle label="Launch at Windows startup" sub="Starts minimized, auto-connects" checked={autoStart} onChange={setAutoStart} />
+      </Card>
+
+      <Card title="Diagnostics" icon={<Icon name="log" size={14} />}>
+        <button className="btn block" onClick={onExportLogs}>
+          <Icon name="log" size={13} />Export logs &amp; crash report
+        </button>
+        <div className="hint">Bundles the app log, crash reports, settings and system info into one file for troubleshooting.</div>
       </Card>
     </div>
   );

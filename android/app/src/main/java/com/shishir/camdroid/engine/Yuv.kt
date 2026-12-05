@@ -78,7 +78,8 @@ object Yuv {
         return out
     }
 
-    private fun toNv21(image: ImageProxy): ByteArray {
+    /** Tightly packed NV21 (Y + interleaved VU). Also used by the H.264 encoder. */
+    fun toNv21(image: ImageProxy): ByteArray {
         val w = image.width
         val h = image.height
         val ySize = w * h

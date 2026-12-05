@@ -26,7 +26,9 @@ CamDroid is a free, open-source **phone-as-webcam** app: a minimal Android app s
 **Connection**
 - 📶 **Wi-Fi** with automatic discovery (mDNS) — open both apps and they find each other
 - 🔌 **USB** via ADB — plug in the cable and the Windows app connects automatically
-- 🔁 Auto-reconnect to your last phone whenever it appears
+- 🔳 **QR pairing** — scan the phone's QR code from the PC to connect instantly
+- 🔐 **Pairing / PIN protection** for the wireless stream — only paired PCs can view your camera
+- 🔁 Auto-reconnect to your last phone whenever it appears, with connection **diagnostics** that tell you *why* a link failed (Wi-Fi off, different subnet, firewall)
 
 **Video & camera control (from the PC)**
 - 🎥 Every phone lens: ultra-wide, main, telephoto, front
@@ -34,25 +36,33 @@ CamDroid is a free, open-source **phone-as-webcam** app: a minimal Android app s
 - 📐 Aspect ratios **16:9** and **4:3**, for both portrait and landscape output
 - 🔄 Orientation: **Auto** (follows how you hold the phone), **Portrait**, **Landscape** — works with the screen off
 - ⚡ Latency modes: **Normal**, **Minimal** (lowest latency & heat), **Auto** (steps down when the phone heats up or battery is low)
-- 🔍 Zoom, torch, exposure compensation, tap-to-focus
+- 🎞️ **Hardware H.264** transport (MediaCodec → GPU WebCodecs decode) — far less bandwidth and heat than MJPEG, with automatic fallback
+- 🔍 Zoom, torch, exposure compensation, tap-to-focus, **manual focus slider**, **manual white balance**, **anti-flicker (50/60 Hz)**
+- ✂️ **Movable crop / reframing** — drag the crop window anywhere, resize with corner handles, scroll to zoom
 
 **Windows studio**
-- 🎨 Color suite: exposure, brightness, contrast, highlights, shadows, whites/blacks, temperature, tint, hue, saturation, vibrance, gamma, sharpness + one-click presets
-- 🧑 Face zoom with smooth automatic face tracking (MediaPipe)
-- 🌫️ Background blur with adjustable strength (MediaPipe segmentation)
+- 🎨 Color suite: exposure, brightness, contrast, highlights, shadows, whites/blacks, temperature, tint, hue, saturation, vibrance, gamma, sharpness + one-click presets, **saved looks**, **undo/redo**
+- 🎚️ **Pro grading**: per-channel **curves**, **LUT import (.cube)**, **skin-tone protection**, low-light enhancement, **waveform/histogram scopes**, before/after **split compare**
+- 🧑 Face zoom + **auto-framing** that smoothly follows your face with a dead-zone (no jitter)
+- 🌫️ Background blur **or virtual background replacement** (MediaPipe segmentation)
+- 🖐️ **Gesture controls** — palm = lock screen, peace = snapshot, thumbs-up = toggle blur
 - 🪞 Mirror/rotation, vignette, film grain, composition grid
-- ⏺️ Record processed video (WebM) and save PNG snapshots
-- 🌗 Dark/light themes, tray mode, always-on-top, launch at startup
+- ⏺️ **Hardware-accelerated MP4 recording** (with audio) and PNG snapshots
+- 🔊 **Audio streaming** — phone mic → PC, with live monitoring
+- 🖼️ **Picture-in-picture** second phone/screen
+- ⌨️ **Command palette (Ctrl+K)**, hotkeys, dark/light themes, tray mode, always-on-top, launch at startup
+- ⬆️ **In-app update check** with one-click download of the latest release
 
 **Android**
 - 🔒 Real screen-lock button — turn the screen off while the camera keeps streaming (foreground service + wake/Wi-Fi locks)
 - 🌡️ Heat management: encoding pauses when nobody is watching; Auto mode reacts to thermal status
+- 🔋 Quick Settings tile, auto-start on USB plug-in, battery-optimization exemption helper
 - 📱 Simple by design: the phone shows preview, connection info and live status — everything else is controlled from the PC
 
 **Virtual camera output**
 - 🪟 **Windows 11**: native Media Foundation virtual camera named **CamDroid** — visible to modern apps (Chrome, Edge, Zoom, Teams, Discord, OBS)
 - 🪟 **Windows 10 / legacy apps**: Softcam DirectShow filter fallback
-- 🖥️ Output resolution follows your phone stream automatically; keeps running when CamDroid is minimized to tray
+- 🖥️ Output resolution follows your phone stream (and crop) automatically; keeps running when CamDroid is minimized to tray
 
 ## Quick start
 
@@ -99,14 +109,14 @@ Release signing is optional: create `android/keystore.properties` (see `app/buil
 ## How it works
 
 ```
-Android (CameraX → NV21 → JPEG)  ──MJPEG/HTTP──▶  Windows (WebGL pipeline)  ──shared memory──▶  Virtual camera
-        ▲                                              │
-        └──────────── control API (JSON) ◀─────────────┘
+Android (CameraX → NV21 → MJPEG or H.264)  ──HTTP──▶  Windows (WebGL pipeline)  ──shared memory──▶  Virtual camera
+        ▲                                                    │
+        └──────────── control API (JSON) + audio ◀───────────┘
 ```
 
-- The phone encodes camera frames as MJPEG and serves them with a control API over HTTP (port 8765).
-- The Windows app decodes frames, applies GPU color/effects processing, and pushes each processed frame straight into the virtual camera — no extra timers, minimal latency.
-- Wi-Fi uses mDNS discovery; USB uses ADB TCP forwarding (not UVC).
+- The phone encodes camera frames as **MJPEG** (default) or **hardware H.264** and serves them with a control API over HTTP (port 8765). Audio is streamed as a separate PCM channel.
+- The Windows app decodes frames (GPU WebCodecs for H.264), applies GPU color/effects processing, and pushes each processed frame straight into the virtual camera — no extra timers, minimal latency.
+- Wi-Fi uses mDNS discovery; USB uses ADB TCP forwarding (not UVC). QR pairing and a PIN/token protect the wireless stream.
 
 ## FAQ
 
@@ -120,13 +130,19 @@ Any app that accepts a webcam: Zoom, Microsoft Teams, Discord, Skype, OBS Studio
 Yes. A camera-type foreground service with wake and Wi-Fi locks keeps the camera streaming, and the lock button turns the screen off for real (not a black overlay). If frames stall, CamDroid re-binds the camera automatically and resumes as soon as the screen wakes. On Realme / OPPO / OnePlus / vivo / Xiaomi phones the OEM battery policy can still freeze the camera with the screen off — open **Settings → Screen-off streaming** in the phone app, allow background running, enable **Auto-launch** for CamDroid, and lock it in the recent-apps screen.
 
 **Why does my phone get warm?**
-Continuous camera + JPEG encoding is CPU-heavy. Use **Minimal** or **Auto** latency mode, lower the resolution preset, and keep the phone plugged in. Encoding automatically pauses when no viewer is connected.
+Continuous camera + encoding is CPU-heavy. Switch the codec to **H.264** (hardware encoder — much cooler), use **Minimal** or **Auto** latency mode, lower the resolution preset, and keep the phone plugged in. Encoding automatically pauses when no viewer is connected.
 
 **What resolution will I get?**
 Presets map to the closest size your phone's camera actually supports, capped at 4K. If a phone can't do UHD, it falls back to its best available size — the status always shows the real capture resolution.
 
 **Is my video private?**
-Yes. Everything stays on your local network (or the USB cable). No accounts, no cloud, no analytics, no internet permission needed for streaming. Note: the local stream is currently unauthenticated HTTP — use it on networks you trust.
+Yes. Everything stays on your local network (or the USB cable). No accounts, no cloud, no analytics. The wireless stream supports **pairing with a PIN/token**, so only a PC you've paired can view your camera. For open networks you can still require pairing before anyone connects.
+
+**Does it stream audio too?**
+Yes — the phone microphone streams to the PC as a separate audio channel, with live monitoring in the Output tab, and it's included in recordings. Grant the microphone permission on the phone (Settings → Microphone).
+
+**MJPEG or H.264 — which should I use?**
+H.264 (Camera tab → Video codec) uses the phone's hardware encoder and your PC's GPU decoder, so it cuts bandwidth and heat dramatically — best on Wi-Fi. MJPEG is the simplest and most compatible. CamDroid falls back to MJPEG automatically if the H.264 link fails.
 
 **How much latency should I expect?**
 On a good 5 GHz Wi-Fi or USB connection, typically well under 150 ms end-to-end at 720p. **Minimal** mode trades resolution for the lowest possible latency.
@@ -145,10 +161,10 @@ On a good 5 GHz Wi-Fi or USB connection, typically well under 150 ms end-to-end 
 
 ## Roadmap
 
-- Pairing/authentication for the wireless stream
-- Audio streaming (phone mic → PC)
 - macOS / Linux receiver
-- Hardware-encoded H.264 transport for even lower latency
+- Wi-Fi Direct / hotspot fallback for networks that block mDNS
+- Multi-phone switching and dual-camera picture-in-picture
+- Play Store listing and winget package
 
 ## License & credits
 
