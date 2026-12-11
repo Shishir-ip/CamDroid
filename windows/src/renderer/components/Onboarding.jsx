@@ -13,7 +13,7 @@ export default function Onboarding({ onDone, onEnableVcam, vcamActive, connected
     },
     {
       icon: 'wifi', title: 'Connect — Wi-Fi or USB',
-      body: 'Same Wi-Fi network: the phone appears and connects automatically. Or plug in USB (USB debugging on) for the lowest latency. You can also scan the phone’s QR code from the Link tab.',
+      body: 'Same Wi-Fi network: the phone appears and connects automatically. Or plug in USB (USB debugging on) for the lowest latency. To pair: Link → Pair via QR, then scan it with the phone app.',
       action: null
     },
     {

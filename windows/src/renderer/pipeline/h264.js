@@ -33,7 +33,10 @@ export async function startH264(host, port, hooks, signal) {
   let decoder = null;
   let gotKey = false;
   let opened = false;
-  const rotQueue = [];
+  // Rotation keyed by chunk timestamp. A plain queue desyncs whenever the
+  // decoder drops or reorders a frame, which shows up as rotation flicker.
+  const rotByTs = new Map();
+  let tsCounter = 0;
   let watchdog;
   const resetTimeout = () => {
     clearTimeout(watchdog);
@@ -42,7 +45,8 @@ export async function startH264(host, port, hooks, signal) {
 
   const makeDecoder = (hw) => new VideoDecoder({
     output: (frame) => {
-      const rot = rotQueue.shift() ?? 0;
+      const rot = rotByTs.get(frame.timestamp) ?? 0;
+      rotByTs.delete(frame.timestamp);
       createImageBitmap(frame).then((bmp) => {
         hooks.onFrame?.(bmp, rot);
       }).catch(() => {});
@@ -99,15 +103,17 @@ export async function startH264(host, port, hooks, signal) {
         const nal = findNalType(payload);
         if (nal === 5) gotKey = true;
         if (!gotKey) continue; // wait for first IDR
-        rotQueue.push(rot);
+        const ts = ++tsCounter;
+        rotByTs.set(ts, rot);
+        if (rotByTs.size > 240) rotByTs.delete(rotByTs.keys().next().value);
         try {
           decoder.decode(new EncodedVideoChunk({
             type: nal === 5 ? 'key' : 'delta',
-            timestamp: performance.now() * 1000,
+            timestamp: ts,
             data: payload
           }));
         } catch (e) {
-          rotQueue.pop();
+          rotByTs.delete(ts);
           hooks.onError?.(e.message);
         }
       }

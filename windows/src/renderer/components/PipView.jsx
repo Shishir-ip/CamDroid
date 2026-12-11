@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Icon from './icons.jsx';
-import { startStream, withToken } from '../pipeline/mjpeg.js';
+import { startStream, withToken, sendSet } from '../pipeline/mjpeg.js';
 
 /**
  * Picture-in-picture preview of a SECOND phone (raw feed, no effects).
@@ -18,11 +18,19 @@ export default function PipView({ device, onClose, onMakeMain }) {
     (async () => {
       while (!cancelled) {
         try {
-          await startStream(withToken(`http://${device.host}:${device.port}/stream`, device.host, device.port), {
-            onOpen: () => setLive(true),
-            onFrame: async (jpeg) => {
+          // PiP always consumes MJPEG — make sure the phone publishes full-rate
+          // JPEGs even if its main viewer switched it to H.264.
+          await sendSet(device.host, device.port, { codec: 'mjpeg' });
+          let latest = null;
+          let decoding = false;
+          const drain = async () => {
+            if (decoding) return;
+            decoding = true;
+            while (latest && !cancelled) {
+              const jpeg = latest;
+              latest = null;
               const canvas = canvasRef.current;
-              if (!canvas) return;
+              if (!canvas) continue;
               try {
                 const bmp = await createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' }));
                 if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
@@ -32,6 +40,11 @@ export default function PipView({ device, onClose, onMakeMain }) {
                 bmp.close();
               } catch {}
             }
+            decoding = false;
+          };
+          await startStream(withToken(`http://${device.host}:${device.port}/stream`, device.host, device.port), {
+            onOpen: () => setLive(true),
+            onFrame: (jpeg) => { latest = jpeg; drain(); }
           }, ctrl.signal);
         } catch {}
         if (cancelled) break;

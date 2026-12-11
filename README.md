@@ -26,7 +26,7 @@ CamDroid is a free, open-source **phone-as-webcam** app: a minimal Android app s
 **Connection**
 - 📶 **Wi-Fi** with automatic discovery (mDNS) — open both apps and they find each other
 - 🔌 **USB** via ADB — plug in the cable and the Windows app connects automatically
-- 🔳 **QR pairing** — scan the phone's QR code from the PC to connect instantly
+- 🔳 **QR pairing** — the PC shows a QR code; scan it with the phone app and both connect automatically
 - 🔐 **Pairing / PIN protection** for the wireless stream — only paired PCs can view your camera
 - 🔁 Auto-reconnect to your last phone whenever it appears, with connection **diagnostics** that tell you *why* a link failed (Wi-Fi off, different subnet, firewall)
 
@@ -47,8 +47,7 @@ CamDroid is a free, open-source **phone-as-webcam** app: a minimal Android app s
 - 🌫️ Background blur **or virtual background replacement** (MediaPipe segmentation)
 - 🖐️ **Gesture controls** — palm = lock screen, peace = snapshot, thumbs-up = toggle blur
 - 🪞 Mirror/rotation, vignette, film grain, composition grid
-- ⏺️ **Hardware-accelerated MP4 recording** (with audio) and PNG snapshots
-- 🔊 **Audio streaming** — phone mic → PC, with live monitoring
+- ⏺️ **Hardware-accelerated MP4 recording** and PNG snapshots
 - 🖼️ **Picture-in-picture** second phone/screen
 - ⌨️ **Command palette (Ctrl+K)**, hotkeys, dark/light themes, tray mode, always-on-top, launch at startup
 - ⬆️ **In-app update check** with one-click download of the latest release
@@ -111,10 +110,10 @@ Release signing is optional: create `android/keystore.properties` (see `app/buil
 ```
 Android (CameraX → NV21 → MJPEG or H.264)  ──HTTP──▶  Windows (WebGL pipeline)  ──shared memory──▶  Virtual camera
         ▲                                                    │
-        └──────────── control API (JSON) + audio ◀───────────┘
+        └──────────────── control API (JSON) ◀───────────────┘
 ```
 
-- The phone encodes camera frames as **MJPEG** (default) or **hardware H.264** and serves them with a control API over HTTP (port 8765). Audio is streamed as a separate PCM channel.
+- The phone encodes camera frames as **MJPEG** (default) or **hardware H.264** and serves them with a control API over HTTP (port 8765).
 - The Windows app decodes frames (GPU WebCodecs for H.264), applies GPU color/effects processing, and pushes each processed frame straight into the virtual camera — no extra timers, minimal latency.
 - Wi-Fi uses mDNS discovery; USB uses ADB TCP forwarding (not UVC). QR pairing and a PIN/token protect the wireless stream.
 
@@ -139,7 +138,7 @@ Presets map to the closest size your phone's camera actually supports, capped at
 Yes. Everything stays on your local network (or the USB cable). No accounts, no cloud, no analytics. The wireless stream supports **pairing with a PIN/token**, so only a PC you've paired can view your camera. For open networks you can still require pairing before anyone connects.
 
 **Does it stream audio too?**
-Yes — the phone microphone streams to the PC as a separate audio channel, with live monitoring in the Output tab, and it's included in recordings. Grant the microphone permission on the phone (Settings → Microphone).
+Not currently. Microphone streaming was removed in v1.4.1 because it was unreliable; CamDroid is video-only for now. Use your PC's microphone (or a dedicated mic) in Zoom / Teams / OBS.
 
 **MJPEG or H.264 — which should I use?**
 H.264 (Camera tab → Video codec) uses the phone's hardware encoder and your PC's GPU decoder, so it cuts bandwidth and heat dramatically — best on Wi-Fi. MJPEG is the simplest and most compatible. CamDroid falls back to MJPEG automatically if the H.264 link fails.
@@ -154,6 +153,7 @@ On a good 5 GHz Wi-Fi or USB connection, typically well under 150 ms end-to-end 
 | CamDroid not in the camera list | Enable it in the Output tab; approve the one-time UAC prompt (Windows 11); restart the target app |
 | Phone not discovered / "could not reach device" | Make sure the phone's Wi-Fi is on and on the same network. v1.3.1 keeps the discovery record registered continuously (no more drop-outs) and the PC retries with the last known address. Or use USB / manual IP |
 | Stopped the stream and can't restart | Fixed in v1.3.1 — the phone's stop button is now a stop/start toggle, with a Start button on the preview |
+| Stream flickers / lags / stutters | Fixed in v1.4.1 (frame pacing + H.264 timestamp sync) — update **both** apps to 1.4.1 |
 | Stream freezes when minimized | Fixed in v1.2.0 — update both apps |
 | Camera stops when phone locks | Fixed in v1.3.0 (camera foreground-service type on Android 10). On Realme/OPPO/vivo/Xiaomi also allow background running + Auto-launch (phone app → Settings → Screen-off streaming) |
 | Low fps / heat | Use Minimal or Auto mode; lower resolution; exempt from battery optimization |

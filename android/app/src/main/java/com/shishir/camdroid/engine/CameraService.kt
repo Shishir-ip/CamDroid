@@ -21,7 +21,6 @@ import androidx.lifecycle.lifecycleScope
 import com.shishir.camdroid.MainActivity
 import com.shishir.camdroid.R
 import com.shishir.camdroid.admin.LockAdmin
-import com.shishir.camdroid.util.Log
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -35,7 +34,6 @@ class CameraService : LifecycleService() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var started = false
-    private var micType = false
     private var lastText = "Starting camera…"
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -44,8 +42,6 @@ class CameraService : LifecycleService() {
         createChannel()
         // Let the HTTP server (/lock) and the PC trigger the reliable lock path.
         CameraEngine.lockHandler = { lockScreen() }
-        // Audio needs the microphone foreground-service type while recording.
-        CameraEngine.microphoneTypeHandler = { on -> updateForegroundType(on) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -86,25 +82,7 @@ class CameraService : LifecycleService() {
     }
 
     private fun foregroundType(): Int =
-        if (Build.VERSION.SDK_INT >= 29) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or
-                (if (micType) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
-        } else 0
-
-    /** Adds/removes the microphone FGS type; false if the OS refuses. */
-    private fun updateForegroundType(audio: Boolean): Boolean {
-        if (audio == micType) return true
-        if (!started) { micType = audio; return true }
-        return try {
-            micType = audio
-            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(lastText), foregroundType())
-            true
-        } catch (e: Exception) {
-            micType = false
-            Log.log("service", "microphone foreground type failed: ${e.message}")
-            false
-        }
-    }
+        if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
 
     private fun observeStats() {
         lifecycleScope.launch {
@@ -116,8 +94,7 @@ class CameraService : LifecycleService() {
                 if (!s.running) return@collect
                 val lens = if (s.lensLabel.isNotEmpty()) "${s.lensLabel} · " else ""
                 val text = "$lens${s.width}×${s.height} · ${s.fps} fps · ${s.clients} viewer" +
-                    (if (s.clients == 1) "" else "s") +
-                    (if (s.audioOn) " · audio" else "")
+                    (if (s.clients == 1) "" else "s")
                 lastText = text
                 val nm = getSystemService(NotificationManager::class.java)
                 nm.notify(NOTIF_ID, buildNotification(text))
@@ -237,10 +214,8 @@ class CameraService : LifecycleService() {
         CameraEngine.lockHandler = null
         mainHandler.removeCallbacksAndMessages(null)
         CameraEngine.stop()
-        CameraEngine.microphoneTypeHandler = null
         releaseLocks()
         started = false
-        micType = false
         super.onDestroy()
     }
 

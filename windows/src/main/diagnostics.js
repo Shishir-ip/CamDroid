@@ -67,13 +67,13 @@ async function diagnose(host, port) {
     checks.push({
       id: 'version', label: 'Phone app version', status: 'info',
       detail: `${p.info.version || '?'} (protocol ${p.info.protocol || 1})`,
-      hint: (p.info.protocol || 1) < 2 ? 'Update the phone app for pairing, audio and H.264.' : null
+      hint: (p.info.protocol || 1) < 2 ? 'Update the phone app for pairing and H.264.' : null
     });
     if (p.info.pairingRequired) {
       checks.push({
         id: 'pairing', label: 'Pairing', status: 'warn',
         detail: 'This phone requires pairing for Wi-Fi access',
-        hint: 'Scan the QR code on the phone (Link → Scan QR) or enter its 6-digit code.'
+        hint: 'Link → Pair via QR, then scan it with the phone app — or enter the phone’s 6-digit code.'
       });
     }
     if (!isLoopback && ifaces.length) {
@@ -92,7 +92,7 @@ async function diagnose(host, port) {
 
   if (p.reachable && p.status === 401) {
     checks.push({ id: 'reach', label: 'Phone reachable', status: 'pass', detail: 'Server responded (auth required)', hint: null });
-    checks.push({ id: 'pairing', label: 'Pairing', status: 'fail', detail: 'Access denied — not paired', hint: 'Scan the phone QR code or enter its pairing code.' });
+    checks.push({ id: 'pairing', label: 'Pairing', status: 'fail', detail: 'Access denied — not paired', hint: 'Link → Pair via QR and scan it with the phone app, or enter its pairing code.' });
     return { ok: false, checks };
   }
 

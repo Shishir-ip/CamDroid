@@ -7,13 +7,12 @@ import org.json.JSONObject
 import java.io.InputStream
 
 /**
- * Tiny HTTP server: MJPEG / H.264 / audio streams + JSON control API.
+ * Tiny HTTP server: MJPEG / H.264 streams + JSON control API.
  *  GET  /          -> browser test page (open)
  *  GET  /info      -> device + camera capabilities JSON (open)
  *  POST /pair      -> exchange 6-digit code for the token (open, rate-limited)
  *  GET  /stream    -> multipart MJPEG (auth)
- *  GET  /h264      -> framed Annex-B H.264 (auth)
- *  GET  /audio     -> streaming WAV, mic PCM16 mono 16 kHz (auth)
+ *  GET  /h264      -> framed Annex-B H.264 (auth, only while codec=h264)
  *  GET  /snapshot  -> latest JPEG frame (auth)
  *  POST /set       -> apply camera settings JSON (auth)
  *  POST /lock      -> lock the screen (auth)
@@ -61,18 +60,18 @@ class StreamServer(private val engine: CameraEngine, port: Int) : NanoHTTPD(port
                     cors(resp)
                 }
                 uri == "/h264" -> {
-                    engine.clientConnected()
-                    val resp = newChunkedResponse(
-                        Response.Status.OK, "application/octet-stream", H264Stream(engine)
-                    )
-                    resp.addHeader("Cache-Control", "no-store, no-cache, must-revalidate")
-                    cors(resp)
-                }
-                uri == "/audio" -> {
-                    engine.audioClientConnected()
-                    val resp = newChunkedResponse(Response.Status.OK, "audio/wav", AudioStream(engine))
-                    resp.addHeader("Cache-Control", "no-store, no-cache, must-revalidate")
-                    cors(resp)
+                    if (engine.state.value.codec != "h264") {
+                        // Fail fast so the PC falls back to MJPEG immediately
+                        // instead of hanging on a stream that never produces frames.
+                        cors(newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE, MIME_PLAINTEXT, "codec is not h264"))
+                    } else {
+                        engine.clientConnected()
+                        val resp = newChunkedResponse(
+                            Response.Status.OK, "application/octet-stream", H264Stream(engine)
+                        )
+                        resp.addHeader("Cache-Control", "no-store, no-cache, must-revalidate")
+                        cors(resp)
+                    }
                 }
                 uri == "/snapshot" -> {
                     val jpeg = engine.latestFrame()
@@ -254,10 +253,10 @@ class StreamServer(private val engine: CameraEngine, port: Int) : NanoHTTPD(port
         private fun fill(): Boolean {
             while (!closed) {
                 if (!engine.isRunning()) return false
-                val frame = engine.awaitH264(lastId, 1000) ?: continue
+                val frame = engine.awaitH264Frame(lastId, 1000) ?: continue
                 lastId = engine.h264FrameId()
-                val rot = engine.h264Rotation
-                val size = frame.size
+                val rot = frame.second
+                val size = frame.first.size
                 buf = ByteArray(6 + size)
                 buf[0] = 0xCD.toByte()
                 buf[1] = rot.toByte()
@@ -265,7 +264,7 @@ class StreamServer(private val engine: CameraEngine, port: Int) : NanoHTTPD(port
                 buf[3] = ((size shr 8) and 0xFF).toByte()
                 buf[4] = ((size shr 16) and 0xFF).toByte()
                 buf[5] = ((size shr 24) and 0xFF).toByte()
-                System.arraycopy(frame, 0, buf, 6, size)
+                System.arraycopy(frame.first, 0, buf, 6, size)
                 pos = 0
                 return true
             }
@@ -275,48 +274,6 @@ class StreamServer(private val engine: CameraEngine, port: Int) : NanoHTTPD(port
         override fun close() {
             closed = true
             engine.clientDisconnected()
-        }
-    }
-
-    /** Streaming WAV: 44-byte header, then live PCM chunks from the mic. */
-    private class AudioStream(private val engine: CameraEngine) : InputStream() {
-        private var buf: ByteArray = AudioCapture.wavHeader()
-        private var pos = 0
-        private var lastId = -1L
-        private var closed = false
-
-        override fun read(): Int {
-            val b = ByteArray(1)
-            val n = read(b, 0, 1)
-            return if (n <= 0) -1 else b[0].toInt() and 0xFF
-        }
-
-        override fun read(b: ByteArray, off: Int, len: Int): Int {
-            if (closed) return -1
-            if (pos >= buf.size) {
-                if (!fill()) return -1
-            }
-            val n = minOf(len, buf.size - pos)
-            System.arraycopy(buf, pos, b, off, n)
-            pos += n
-            return n
-        }
-
-        private fun fill(): Boolean {
-            while (!closed) {
-                if (!engine.isRunning()) return false
-                val chunk = engine.awaitAudioChunk(lastId, 1000) ?: continue
-                lastId = engine.audioChunkId()
-                buf = chunk
-                pos = 0
-                return true
-            }
-            return false
-        }
-
-        override fun close() {
-            closed = true
-            engine.audioClientDisconnected()
         }
     }
 

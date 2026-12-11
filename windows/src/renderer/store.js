@@ -76,10 +76,7 @@ export const pipeline = {
   stats: { fps: 0, decodeMs: 0, width: 0, height: 0, latencyEst: 0, rtt: 0, jitter: 0 },
   // output
   vcamActive: false,
-  recording: false,
-  // audio
-  audioOn: false,
-  audioMonitor: false
+  recording: false
 };
 
 export function applyPreset(name) {

@@ -3,7 +3,7 @@ import { Card, Slider, Toggle, Select, Segmented } from './controls.jsx';
 import Icon from './icons.jsx';
 import { sendSet } from '../pipeline/mjpeg.js';
 
-export default function CameraPanel({ device, info, refreshInfo, onLock }) {
+export default function CameraPanel({ device, info, refreshInfo, onLock, onCodecSelect }) {
   if (!device || !info) {
     return (
       <div>
@@ -131,20 +131,6 @@ export default function CameraPanel({ device, info, refreshInfo, onLock }) {
         <div className="hint">Fixes striped banding under office lighting (50 Hz EU/Asia, 60 Hz US).</div>
       </Card>
 
-      <Card title="Audio" icon={<Icon name="mic" size={14} />}>
-        {info.audioAvailable ? (
-          <Toggle
-            label="Stream phone microphone"
-            sub="Adds the phone mic to recordings and monitoring"
-            checked={!!info.audioOn}
-            onChange={(v) => send({ audio: v })}
-          />
-        ) : (
-          <div className="hint">Grant microphone permission on the phone to stream audio.</div>
-        )}
-        <div className="hint">Monitor and record it from the Output tab. (A virtual microphone device needs an OS driver, which CamDroid does not install.)</div>
-      </Card>
-
       <Card title="Screen lock" icon={<Icon name="lock" size={14} />}>
         <button className="btn block" onClick={onLock} disabled={!info.lockSupported}>
           <Icon name="lock" size={13} />Lock phone screen
@@ -185,7 +171,7 @@ export default function CameraPanel({ device, info, refreshInfo, onLock }) {
                   { value: 'mjpeg', label: 'MJPEG' },
                   { value: 'h264', label: 'H.264' }
                 ]}
-                onChange={(v) => send({ codec: v })}
+                onChange={(v) => { onCodecSelect?.(v); send({ codec: v }); }}
               />
             </div>
             <div className="hint">

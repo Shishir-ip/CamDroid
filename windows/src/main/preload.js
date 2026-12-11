@@ -10,6 +10,14 @@ contextBridge.exposeInMainWorld('camdroid', {
   },
   refreshDevices: () => ipcRenderer.invoke('devices:refresh'),
   adbStatus: () => ipcRenderer.invoke('adb:status'),
+  // reverse pairing (PC shows QR, phone scans)
+  pairStart: () => ipcRenderer.invoke('pair:start'),
+  pairStop: () => ipcRenderer.invoke('pair:stop'),
+  onPairReceived: (cb) => {
+    const listener = (_e, payload) => cb(payload);
+    ipcRenderer.on('pair:received', listener);
+    return () => ipcRenderer.removeListener('pair:received', listener);
+  },
   vcamStatus: () => ipcRenderer.invoke('vcam:status'),
   vcamEnable: (opts) => ipcRenderer.invoke('vcam:enable', opts),
   vcamDisable: () => ipcRenderer.invoke('vcam:disable'),

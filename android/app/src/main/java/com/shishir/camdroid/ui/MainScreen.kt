@@ -8,7 +8,6 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
@@ -47,7 +46,7 @@ import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.StopCircle
@@ -93,9 +92,9 @@ import com.shishir.camdroid.engine.CameraEngine
 import com.shishir.camdroid.engine.CameraService
 import com.shishir.camdroid.engine.EngineState
 import com.shishir.camdroid.engine.Pairing
+import com.shishir.camdroid.engine.PcPair
 import com.shishir.camdroid.util.UpdateInfo
 import kotlinx.coroutines.delay
-import java.net.URLEncoder
 import kotlin.math.roundToInt
 
 @Composable
@@ -242,6 +241,7 @@ private fun UpdateBanner(update: UpdateInfo?, onSettings: () -> Unit, onDismiss:
 private fun PreviewPane(state: EngineState, modifier: Modifier) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val qrScanning by CameraEngine.qrScanning.collectAsState()
     var previewView by remember { mutableStateOf<PreviewView?>(null) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var focusTick by remember { mutableStateOf(0L) }
@@ -351,6 +351,33 @@ private fun PreviewPane(state: EngineState, modifier: Modifier) {
                     }
                 }
             }
+            if (qrScanning) {
+                Surface(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 64.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Black.copy(alpha = 0.7f)
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.QrCodeScanner, null, Modifier.size(18.dp), tint = Color.White)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Point at the QR code on your PC", color = Color.White, fontSize = 12.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Surface(
+                            onClick = { CameraEngine.stopQrScan() },
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color.White.copy(alpha = 0.2f)
+                        ) {
+                            Text(
+                                "Cancel", color = Color.White, fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
         } else {
             Column(
                 Modifier.align(Alignment.Center),
@@ -440,12 +467,31 @@ private fun StatTile(modifier: Modifier, value: String, label: String) {
 @Composable
 private fun ConnectionCard(state: EngineState) {
     val context = LocalContext.current
-    var showQr by remember { mutableStateOf(false) }
     val url = "http://${state.ip}:${state.port}"
     val code = Pairing.code(context)
-    val token = Pairing.token(context)
-    val pairUrl = "camdroid://pair?ip=${state.ip}&port=${state.port}&token=$token&name=" +
-        URLEncoder.encode(Build.MODEL, "UTF-8")
+    val scanning by CameraEngine.qrScanning.collectAsState()
+    val qrResult by CameraEngine.qrResult.collectAsState()
+    var pairMsg by remember { mutableStateOf<String?>(null) }
+    var pairOk by remember { mutableStateOf(false) }
+
+    // A scanned PC QR arrives here: hand this phone's details to the PC,
+    // which then connects back automatically.
+    LaunchedEffect(qrResult) {
+        val text = qrResult ?: return@LaunchedEffect
+        CameraEngine.consumeQrResult()
+        val target = PcPair.parse(text)
+        if (target == null) {
+            pairOk = false
+            pairMsg = "That is not a CamDroid PC code. In the PC app: Link → Pair via QR."
+            return@LaunchedEffect
+        }
+        pairMsg = "Connecting to the PC…"
+        val ok = PcPair.connect(context, target)
+        pairOk = ok
+        pairMsg = if (ok) "Paired! The PC is connecting to this phone…"
+        else "Could not reach the PC. Both devices must be on the same Wi-Fi — try again."
+    }
+
     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -459,17 +505,32 @@ private fun ConnectionCard(state: EngineState) {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("CamDroid", url))
                 }) { Icon(Icons.Rounded.ContentCopy, "Copy", Modifier.size(18.dp)) }
-                IconButton(onClick = { showQr = !showQr }) { Icon(Icons.Rounded.QrCode2, "QR", Modifier.size(20.dp)) }
             }
-            AnimatedVisibility(visible = showQr) {
-                Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
-                    Surface(color = Color.White, shape = RoundedCornerShape(12.dp)) {
-                        androidx.compose.foundation.Image(
-                            qrImage(pairUrl, 480), null,
-                            Modifier.padding(10.dp).size(170.dp)
-                        )
-                    }
-                }
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = {
+                    pairMsg = null
+                    if (!CameraEngine.isRunning()) CameraService.start(context)
+                    CameraEngine.startQrScan()
+                },
+                enabled = !scanning,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Rounded.QrCodeScanner, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (scanning) "Scanning — point at the PC screen" else "Scan PC QR code to pair",
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            if (pairMsg != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    pairMsg!!,
+                    fontSize = 12.sp,
+                    color = if (pairOk) LiveGreen else MaterialTheme.colorScheme.error
+                )
             }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -490,7 +551,7 @@ private fun ConnectionCard(state: EngineState) {
                 }) { Icon(Icons.Rounded.ContentCopy, "Copy code", Modifier.size(18.dp)) }
             }
             Text(
-                "Scan this in the PC app (Link → Scan QR) or type the code.",
+                "In the PC app: Link → Pair via QR, then scan it here. Or type this code in the PC app.",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             HorizontalDivider(Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)

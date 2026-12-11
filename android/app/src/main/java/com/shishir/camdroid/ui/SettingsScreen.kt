@@ -1,15 +1,10 @@
 package com.shishir.camdroid.ui
 
 import android.app.admin.DevicePolicyManager
-import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -254,30 +249,6 @@ fun SettingsScreen(themeMode: String, onTheme: (String) -> Unit, onBack: () -> U
                 Text("Keep screen on", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.weight(1f))
                 Switch(checked = engineState.keepScreenOn, onCheckedChange = { CameraEngine.setKeepScreenOn(it) })
-            }
-            Spacer(Modifier.height(10.dp))
-            var micGranted by remember {
-                mutableStateOf(
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                )
-            }
-            val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-                micGranted = it
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f)) {
-                    Text("Microphone access", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        if (micGranted) "Granted — the PC can stream and record the phone mic."
-                        else "Needed to stream the phone microphone to the PC.",
-                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (!micGranted) {
-                    OutlinedButton(onClick = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }) {
-                        Text("Enable", fontSize = 12.sp)
-                    }
-                }
             }
         }
         Spacer(Modifier.height(12.dp))

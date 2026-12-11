@@ -21,7 +21,7 @@ class H264Encoder(
     width: Int,
     height: Int,
     fps: Int,
-    private val onFrame: (ByteArray) -> Unit,
+    private val onFrame: (ByteArray, Long) -> Unit,
     private val onError: (String) -> Unit
 ) {
     private val w = width - (width % 2)
@@ -80,7 +80,7 @@ class H264Encoder(
                                 csd = b
                             } else {
                                 val out = if (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0) prependCsd(b) else b
-                                onFrame(out)
+                                onFrame(out, info.presentationTimeUs)
                             }
                         }
                     } catch (e: Exception) {
@@ -113,7 +113,7 @@ class H264Encoder(
     }
 
     /** Feed one tightly packed NV21 frame (w*h*3/2 bytes). Drops if busy. */
-    fun feed(nv21: ByteArray) {
+    fun feed(nv21: ByteArray, ptsUs: Long) {
         if (!active) return
         val c = codec ?: return
         val ySize = w * h
@@ -123,7 +123,7 @@ class H264Encoder(
             val buf: ByteBuffer? = c.getInputBuffer(idx)
             val out = scratch
             if (buf == null || out == null || buf.capacity() < out.size) {
-                c.queueInputBuffer(idx, 0, 0, System.nanoTime() / 1000, 0)
+                c.queueInputBuffer(idx, 0, 0, ptsUs, 0)
                 return
             }
             buf.clear()
@@ -145,7 +145,7 @@ class H264Encoder(
                 }
             }
             buf.put(out)
-            c.queueInputBuffer(idx, 0, out.size, System.nanoTime() / 1000, 0)
+            c.queueInputBuffer(idx, 0, out.size, ptsUs, 0)
         } catch (e: Exception) {
             fail("input: ${e.message}")
         }

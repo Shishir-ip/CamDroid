@@ -6,7 +6,7 @@ import Diagnostics from './Diagnostics.jsx';
 export default function ConnectPanel({
   devices, current, status, onConnect, onDisconnect,
   autoConnect, setAutoConnect, onRefresh, adb, onManual,
-  onPair, onScanQr, tokens, onAddPip, pipDevice
+  onPair, onPairQr, tokens, onAddPip, pipDevice
 }) {
   const [ip, setIp] = useState('');
   const [port, setPort] = useState('8765');
@@ -51,8 +51,9 @@ export default function ConnectPanel({
         })}
         <div className="btn-row" style={{ marginTop: 4 }}>
           <button className="btn" onClick={onRefresh}><Icon name="refresh" size={13} />Rescan</button>
-          <button className="btn" onClick={onScanQr}><Icon name="qr" size={13} />Scan QR</button>
+          <button className="btn primary" onClick={onPairQr}><Icon name="qr" size={13} />Pair via QR</button>
         </div>
+        <div className="hint">Shows a QR code on this PC — scan it with the phone app (main screen → “Scan PC QR code to pair”). Both connect automatically.</div>
         <Toggle label="Auto-connect" sub="Reconnect automatically whenever the phone appears" checked={autoConnect} onChange={setAutoConnect} />
       </Card>
 
@@ -68,7 +69,7 @@ export default function ConnectPanel({
         >
           Connect
         </button>
-        <div className="hint">The phone app shows its IP, a pairing code and a QR code on the main screen.</div>
+        <div className="hint">The phone app shows its IP and a pairing code on the main screen. Easiest: use “Pair via QR” above.</div>
       </Card>
 
       <Card title="Troubleshoot" icon={<Icon name="alert" size={14} />}>

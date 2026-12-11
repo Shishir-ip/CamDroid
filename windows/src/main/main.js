@@ -21,6 +21,7 @@ const vcam = require('./virtualcam');
 const logger = require('./logger');
 const updater = require('./updater');
 const diagnostics = require('./diagnostics');
+const pairserver = require('./pairserver');
 
 const ROOT = path.join(__dirname, '..', '..');
 const RENDERER_DIR = path.join(ROOT, 'dist', 'renderer');
@@ -161,6 +162,7 @@ app.on('before-quit', () => {
   stopPowerBlock();
   vcam.shutdown();
   discovery.stop();
+  pairserver.stop();
   if (tray) { tray.destroy(); tray = null; }
 });
 
@@ -171,6 +173,12 @@ ipcMain.handle('settings:set', (_e, patch) => saveSettings(patch));
 
 ipcMain.handle('devices:refresh', () => discovery.refresh());
 ipcMain.handle('adb:status', () => discovery.adbStatus());
+
+// Reverse pairing: PC shows a QR, the phone scans it and posts its details.
+ipcMain.handle('pair:start', () => pairserver.start((payload) => {
+  if (win && !win.isDestroyed()) win.webContents.send('pair:received', payload);
+}));
+ipcMain.handle('pair:stop', () => { pairserver.stop(); return true; });
 
 ipcMain.handle('vcam:status', () => vcam.status());
 ipcMain.handle('vcam:enable', (_e, opts) => {

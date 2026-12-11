@@ -79,21 +79,6 @@ class MainActivity : ComponentActivity() {
             ) { result ->
                 cameraGranted = result[Manifest.permission.CAMERA] == true
             }
-            val audioLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.RequestPermission()
-            ) { }
-
-            // Ask for microphone once (audio streaming feature) even when camera
-            // was already granted on a previous install.
-            LaunchedEffect(cameraGranted) {
-                if (cameraGranted &&
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED &&
-                    !prefs.getBoolean("audioAsked", false)
-                ) {
-                    prefs.edit().putBoolean("audioAsked", true).apply()
-                    audioLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                }
-            }
 
             // Update banner: persisted silent check result + dismiss state.
             var updateAvailable by remember {
@@ -175,7 +160,7 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     if (!cameraGranted) {
                         PermissionGate {
-                            val perms = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                            val perms = mutableListOf(Manifest.permission.CAMERA)
                             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
                             permLauncher.launch(perms.toTypedArray())
                         }

@@ -12,14 +12,12 @@ import Toasts from './components/Toasts.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
 import Onboarding from './components/Onboarding.jsx';
 import PairDialog from './components/PairDialog.jsx';
-import QrScanner from './components/QrScanner.jsx';
 import PipView from './components/PipView.jsx';
 import UpdateBanner from './components/UpdateBanner.jsx';
 import { toast } from './components/toastBus.js';
 import { GlPipeline } from './pipeline/gl.js';
 import { startStream, fetchInfo, fetchInfoRetry, sendSet, lockPhone, setAuthToken, withToken, fetchPhoneLog } from './pipeline/mjpeg.js';
 import { startH264, h264Supported } from './pipeline/h264.js';
-import { startAudio, stopAudio, setMonitor, audioTrack } from './pipeline/audio.js';
 import { initVision, processFrame, consumeMask, onGesture, gesturesAvailable } from './pipeline/vision.js';
 import { loadLutFile } from './pipeline/lut.js';
 import { pipeline, DEFAULT_ADJ, DEFAULT_FX, applyPreset, cropRegion } from './store.js';
@@ -58,18 +56,20 @@ export default function App() {
   const [canvasTick, setCanvasTick] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [pairTarget, setPairTarget] = useState(null);
-  const [qrScanOpen, setQrScanOpen] = useState(false);
+  const [pairQrOpen, setPairQrOpen] = useState(false);
   const [pipDevice, setPipDevice] = useState(null);
   const [userPresets, setUserPresets] = useState([]);
   const [split, setSplit] = useState(false);
   const [splitPos, setSplitPos] = useState(0.5);
   const [lutName, setLutName] = useState('');
   const [bgName, setBgName] = useState('');
-  const [audioMonitor, setAudioMonitor] = useState(false);
   const [gestOk, setGestOk] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [latencyOverlay, setLatencyOverlay] = useState(false);
+  // Explicit PC-side codec choice (null = follow the phone). Set immediately on
+  // user toggle or H.264 failure so the stream restarts without waiting for polling.
+  const [streamCodec, setStreamCodec] = useState(null);
 
   const canvasRef = useRef(null);
   const wrapRef = useRef(null);
@@ -83,7 +83,6 @@ export default function App() {
   const mp4Ref = useRef(null);
   const chunksRef = useRef([]);
   const camFramesRef = useRef(0);
-  const audioStopRef = useRef(null);
   const bgInputRef = useRef(null);
   const histRef = useRef({ undo: [], redo: [] });
   const histTimer = useRef(null);
@@ -192,14 +191,14 @@ export default function App() {
       if (inf.pairingRequired && !hasToken && device.transport !== 'usb') {
         setPairTarget(device);
         setStatus('scanning');
-        toast.warn('This phone needs pairing — scan its QR or enter the code');
+        toast.warn('This phone needs pairing — scan the PC QR from the phone app, or enter its code');
         return;
       }
       setCurrent(device);
       setInfo(inf);
       patchSettings({ lastDevice: device.id, lastHost: device.host, lastPort: device.port });
       // version handshake
-      if ((inf.protocol || 1) < 2) toast.warn('Phone app is outdated — update it for pairing, audio and H.264');
+      if ((inf.protocol || 1) < 2) toast.warn('Phone app is outdated — update it for pairing and H.264');
       // restore profile
       const s = await window.camdroid.getSettings();
       const prof = s.deviceProfiles?.[device.id];
@@ -229,7 +228,7 @@ export default function App() {
 
   const disconnect = useCallback(() => {
     setCurrent(null); setInfo(null); setStatus('scanning');
-    stopAudio(); audioStopRef.current = null;
+    setStreamCodec(null);
   }, []);
 
   const onPaired = useCallback(({ host, port, token, name }) => {
@@ -238,28 +237,11 @@ export default function App() {
       patchSettings({ deviceTokens: { ...(s.deviceTokens || {}), [key]: token } });
     });
     setPairTarget(null);
+    setPairQrOpen(false);
     const dev = devices.find((d) => d.host === host && d.port === port)
       || { id: `wifi:${host}:${port}`, name: name || 'CamDroid phone', host, port, transport: 'wifi' };
     connect(dev);
   }, [devices, connect]);
-
-  const onGlobalQr = useCallback((text) => {
-    setQrScanOpen(false);
-    try {
-      if (!text.startsWith('camdroid://pair')) { toast.error('Not a CamDroid pairing QR'); return; }
-      const u = new URL(text);
-      const host = u.searchParams.get('ip');
-      const port = parseInt(u.searchParams.get('port') || '8765');
-      const token = u.searchParams.get('token');
-      const name = u.searchParams.get('name') || 'CamDroid phone';
-      if (!host || !token) { toast.error('Invalid pairing QR'); return; }
-      setAuthToken(host, port, token);
-      const key = `${host}:${port}`;
-      window.camdroid.getSettings().then((s) => patchSettings({ deviceTokens: { ...(s.deviceTokens || {}), [key]: token } }));
-      toast.success('Paired with ' + name);
-      connect({ id: `wifi:${host}:${port}`, name, host, port, transport: 'wifi' });
-    } catch { toast.error('Could not read that QR'); }
-  }, [connect]);
 
   // auto-connect
   useEffect(() => {
@@ -350,41 +332,73 @@ export default function App() {
   handleBitmapRef.current = handleBitmap;
 
   // stream loop (MJPEG or H.264)
-  const codec = info?.codec || 'mjpeg';
+  const codec = streamCodec || info?.codec || 'mjpeg';
   useEffect(() => {
     if (!current) return;
     const ctrl = new AbortController();
     let cancelled = false;
     let delayMs = 800;
     const useH264 = codec === 'h264' && h264Supported();
+    let fellBack = false;
+    let h264Fails = 0;
     (async () => {
       while (!cancelled) {
         try {
+          // Keep the phone's encoder in sync with what this PC consumes:
+          // MJPEG viewers must force codec=mjpeg, otherwise the phone (in
+          // H.264 mode) only publishes 2 fps snapshot JPEGs -> heavy stutter.
+          await sendSet(current.host, current.port, { codec: useH264 ? 'h264' : 'mjpeg' });
+          if (cancelled) break;
           if (useH264) {
             pipeline.streamRotate = 0;
             await startH264(current.host, current.port, {
-              onOpen: () => { setStatus('live'); delayMs = 800; },
+              onOpen: () => { h264Fails = 0; setStatus('live'); delayMs = 800; },
               onFrame: (bmp, rot) => { pipeline.streamRotate = rot; handleBitmapRef.current(bmp, performance.now()); },
               onError: (msg) => {
-                toast.warn('H.264 failed (' + msg + ') — falling back to MJPEG');
+                if (fellBack) return;
+                fellBack = true;
+                toast.warn('H.264 failed (' + msg + ') — switched to MJPEG');
                 sendSet(current.host, current.port, { codec: 'mjpeg' });
+                setStreamCodec('mjpeg'); // restarts this loop on the MJPEG path
               }
             }, ctrl.signal);
           } else {
             pipeline.streamRotate = 0;
-            await startStream(withToken(`http://${current.host}:${current.port}/stream`, current.host, current.port), {
-              onOpen: () => { setStatus('live'); delayMs = 800; },
-              onFrame: async (jpeg) => {
+            // Latest-frame-wins decoding: never let async JPEG decodes finish
+            // out of order (that shows as jitter/flicker), never queue stale frames.
+            let latest = null;
+            let decoding = false;
+            const drain = async () => {
+              if (decoding) return;
+              decoding = true;
+              while (latest && !cancelled) {
+                const jpeg = latest;
+                latest = null;
                 const t0 = performance.now();
                 try {
                   const bmp = await createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' }));
                   handleBitmapRef.current(bmp, t0);
                 } catch {}
               }
+              decoding = false;
+            };
+            await startStream(withToken(`http://${current.host}:${current.port}/stream`, current.host, current.port), {
+              onOpen: () => { setStatus('live'); delayMs = 800; },
+              onFrame: (jpeg) => { latest = jpeg; drain(); }
             }, ctrl.signal);
           }
         } catch {}
         if (cancelled) break;
+        // The phone keeps refusing H.264 (encoder unavailable / falls back):
+        // stop ping-ponging and settle on MJPEG.
+        if (useH264 && !fellBack) {
+          h264Fails++;
+          if (h264Fails >= 2) {
+            toast.warn('H.264 unavailable on this phone — using MJPEG');
+            setStreamCodec('mjpeg');
+            break;
+          }
+        }
         setStatus('reconnecting');
         await sleep(delayMs);
         delayMs = Math.min(delayMs * 2, 5000);
@@ -419,20 +433,6 @@ export default function App() {
     const t = setInterval(refreshInfo, 3000);
     return () => clearInterval(t);
   }, [current?.id, refreshInfo]);
-
-  // audio follows phone audioOn
-  useEffect(() => {
-    if (!current || !info?.audioOn) {
-      if (audioStopRef.current) { stopAudio(); audioStopRef.current = null; }
-      return;
-    }
-    if (audioStopRef.current) return;
-    startAudio(current.host, current.port, {
-      onState: (st) => { if (st === 'error') toast.warn('Phone audio stream failed'); }
-    }).then((stop) => { audioStopRef.current = stop; });
-  }, [current?.id, info?.audioOn]);
-
-  useEffect(() => { setMonitor(audioMonitor && !!info?.audioOn); }, [audioMonitor, info?.audioOn]);
 
   // gestures
   useEffect(() => {
@@ -668,9 +668,6 @@ export default function App() {
         return;
       }
       const stream = canvas.captureStream(30);
-      // mix phone audio if available
-      const at = audioTrack();
-      if (at && info?.audioOn) stream.addTrack(at);
       const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m));
       const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
       chunksRef.current = [];
@@ -903,11 +900,11 @@ export default function App() {
                   transition={{ type: 'spring', stiffness: 300, damping: 26 }}>
                   <div className="radar"><Icon name="phone" size={30} /></div>
                   <h2>{status === 'reconnecting' ? 'Reconnecting to your phone' : 'Looking for your phone'}</h2>
-                  <p>CamDroid connects automatically over Wi-Fi or USB. Pair once with the QR code or 6-digit code.</p>
+                  <p>CamDroid connects automatically over Wi-Fi or USB. Pair once: scan the PC’s QR code with the phone app.</p>
                   <div className="steps">
                     <div><b>1.</b> Install & open CamDroid on your Android phone</div>
                     <div><b>2.</b> Same Wi-Fi network, or plug in USB (USB debugging on)</div>
-                    <div><b>3.</b> Pair if asked — then it connects instantly</div>
+                    <div><b>3.</b> Phone app → “Scan PC QR code to pair” — then it connects instantly</div>
                   </div>
                 </motion.div>
               )}
@@ -938,12 +935,11 @@ export default function App() {
                 {tab === 'effects' && (
                   <EffectsPanel fx={fx} setFx={setFx} bgName={bgName} onPickBg={onPickBg} gesturesAvailable={gestOk} />
                 )}
-                {tab === 'camera' && <CameraPanel device={current} info={info} refreshInfo={refreshInfo} onLock={onLockPhone} />}
+                {tab === 'camera' && <CameraPanel device={current} info={info} refreshInfo={refreshInfo} onLock={onLockPhone} onCodecSelect={setStreamCodec} />}
                 {tab === 'output' && (
                   <OutputPanel vcam={vcam} onVcamToggle={onVcamToggle}
                     recording={recording} recSeconds={recSeconds} onRecordToggle={onRecordToggle} onSnapshot={onSnapshot}
                     alwaysOnTop={alwaysOnTop} setAlwaysOnTop={togglePin} autoStart={autoStart} setAutoStart={onAutoStart}
-                    audioOn={!!info?.audioOn} audioMonitor={audioMonitor} setAudioMonitor={setAudioMonitor}
                     recMode={recMode} setRecMode={setRecMode} hwEncSupported={hwEnc} onExportLogs={onExportLogs} />
                 )}
                 {tab === 'connect' && (
@@ -952,7 +948,7 @@ export default function App() {
                     autoConnect={settings?.autoConnect ?? true} setAutoConnect={onAutoConnect}
                     onRefresh={() => window.camdroid.refreshDevices()} adb={adb}
                     onManual={(ip, port) => connect({ id: `manual:${ip}:${port}`, name: ip, host: ip, port, transport: 'wifi' })}
-                    onPair={setPairTarget} onScanQr={() => setQrScanOpen(true)}
+                    onPair={setPairTarget} onPairQr={() => setPairQrOpen(true)}
                     tokens={settings?.deviceTokens || {}} onAddPip={setPipDevice} pipDevice={pipDevice} />
                 )}
               </motion.div>
@@ -980,7 +976,7 @@ export default function App() {
       <Toasts />
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} />
       {pairTarget && <PairDialog device={pairTarget} onPaired={onPaired} onClose={() => setPairTarget(null)} />}
-      {qrScanOpen && <QrScanner onResult={onGlobalQr} onClose={() => setQrScanOpen(false)} />}
+      {pairQrOpen && <PairDialog device={null} onPaired={onPaired} onClose={() => setPairQrOpen(false)} />}
       {settings && !settings.onboarded && (
         <Onboarding onDone={() => patchSettings({ onboarded: true }).then(setSettings)}
           onEnableVcam={() => onVcamToggle(true)} vcamActive={vcam.active} connected={live} />

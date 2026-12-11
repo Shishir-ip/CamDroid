@@ -7,7 +7,6 @@ export default function OutputPanel({
   vcam, onVcamToggle,
   recording, recSeconds, onRecordToggle, onSnapshot,
   alwaysOnTop, setAlwaysOnTop, autoStart, setAutoStart,
-  audioOn, audioMonitor, setAudioMonitor,
   recMode, setRecMode, hwEncSupported,
   onExportLogs
 }) {
@@ -46,16 +45,6 @@ export default function OutputPanel({
             admin rights (one-time registration).</>
           )}
         </div>
-      </Card>
-
-      <Card title="Audio" icon={<Icon name="mic" size={14} />}>
-        <Toggle
-          label="Monitor phone mic"
-          sub={audioOn ? 'Play the phone microphone on this PC' : 'Enable the microphone on the Camera tab first'}
-          checked={audioMonitor}
-          onChange={setAudioMonitor}
-        />
-        <div className="hint">When recording, the phone mic is mixed in automatically if it is streaming.</div>
       </Card>
 
       <Card title="Capture" icon={<Icon name="video" size={14} />}>

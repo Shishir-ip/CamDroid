@@ -1,10 +1,8 @@
 package com.shishir.camdroid.engine
 
-import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
@@ -104,8 +102,6 @@ data class EngineState(
     val wbSupported: Boolean = false,
     val antibanding: String = "auto",   // auto | 50 | 60 | off
     val netSlow: Boolean = false,
-    val audioOn: Boolean = false,
-    val audioAvailable: Boolean = false,
     val codec: String = "mjpeg",        // mjpeg | h264
     val h264Available: Boolean = false
 )
@@ -209,10 +205,11 @@ object CameraEngine {
     private var fastStreak = 0
     private var netSlow = false
 
-    // Audio streaming.
-    private var audioOn = false
-    private var audioCapture: AudioCapture? = null
-    private val audioClients = AtomicInteger(0)
+    // QR scanning (phone scans the PC app's pairing QR). Runs on the same
+    // analyzer frames — no second camera bind, works while streaming.
+    val qrScanning = MutableStateFlow(false)
+    val qrResult = MutableStateFlow<String?>(null)
+    private var lastQrDecode = 0L
 
     // H.264 codec path.
     private var codec = "mjpeg"
@@ -221,17 +218,21 @@ object CameraEngine {
     private val h264Lock = ReentrantLock()
     private val h264Cond = h264Lock.newCondition()
     private var latestH264: ByteArray? = null
+    private var latestH264Rot = 0
     private var h264Counter = 0L
     private var lastSnapshotJpeg = 0L
+    // Rotation is tagged per encoded frame via its presentation timestamp so
+    // a device rotation mid-stream can never be applied to the wrong frame.
+    private val h264Pts = AtomicLong(0)
+    private val rotationByPts = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<Long, Int>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Int>?): Boolean = size > 120
+        }
+    )
+    private val h264Window = AtomicLong(0)
 
     /** Set by CameraService so /lock and the PC use the reliable lock path. */
     var lockHandler: (() -> Unit)? = null
-
-    /**
-     * Set by CameraService: adds/removes the microphone foreground-service type.
-     * Returns false when the OS refuses (e.g. background start on Android 14).
-     */
-    var microphoneTypeHandler: ((Boolean) -> Boolean)? = null
 
     fun context(): Context? = appContext
 
@@ -266,9 +267,7 @@ object CameraEngine {
                 ip = Net.lanIp(), quality = quality, targetFps = targetFps,
                 orientation = orientationMode, latencyMode = latencyMode,
                 wbMode = wbMode, wbTemp = wbTemp, antibanding = antibanding,
-                codec = codec, h264Available = H264Encoder.isSupported(),
-                audioAvailable = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
-                    PackageManager.PERMISSION_GRANTED
+                codec = codec, h264Available = H264Encoder.isSupported()
             )
         }
         startOrientationListener(ctx)
@@ -282,7 +281,6 @@ object CameraEngine {
                 bind()
                 startStats()
                 discovery = Discovery(ctx).also { it.register(state.value.port) }
-                if (audioOn) setAudio(true)
                 Log.log("engine", "started ${resW}x$resH q$quality @ $targetFps fps, codec=$codec")
             } catch (e: Exception) {
                 Log.log("engine", "init failed: ${e.message}")
@@ -296,8 +294,7 @@ object CameraEngine {
         running = false
         mainHandler.removeCallbacks(zoomRunnable)
         stopEncoder()
-        audioCapture?.stop()
-        audioCapture = null
+        qrScanning.value = false
         try { provider?.unbindAll() } catch (_: Exception) {}
         analysis?.clearAnalyzer()
         try { server?.stop() } catch (_: Exception) {}
@@ -322,7 +319,6 @@ object CameraEngine {
             h264Cond.signalAll()
         }
         clients.set(0)
-        audioClients.set(0)
         synchronized(lagWindow) {
             lagWindow.clear()
             fastStreak = 0
@@ -741,9 +737,6 @@ object CameraEngine {
                 b.setCaptureRequestOption(
                     CaptureRequest.CONTROL_AWB_MODE, CameraCharacteristics.CONTROL_AWB_MODE_AUTO
                 )
-                b.setCaptureRequestOption(
-                    CaptureRequest.COLOR_CORRECTION_MODE, CameraCharacteristics.COLOR_CORRECTION_MODE_FAST
-                )
             }
             // Anti-flicker
             val ab = when (antibanding) {
@@ -806,11 +799,20 @@ object CameraEngine {
     private val analyzer = ImageAnalysis.Analyzer { image: ImageProxy ->
         try {
             if (!running) return@Analyzer
-            // No viewers (video or audio): skip encoding entirely (camera +
-            // preview stay live). This keeps the phone cool while idle; the
-            // first viewer gets video within one frame interval of connecting.
-            if (clients.get() == 0 && audioClients.get() == 0) return@Analyzer
             val now = SystemClock.elapsedRealtime()
+            // QR scan mode: decode the PC's pairing QR from the same frames.
+            if (qrScanning.value && now - lastQrDecode >= 250) {
+                lastQrDecode = now
+                val text = QrDecode.decode(image)
+                if (text != null) {
+                    qrScanning.value = false
+                    qrResult.value = text
+                }
+            }
+            // No viewers: skip encoding entirely (camera + preview stay live).
+            // This keeps the phone cool while idle; the first viewer gets video
+            // within one frame interval of connecting.
+            if (clients.get() == 0) return@Analyzer
             val minInterval = 1000L / targetFps.coerceAtLeast(1)
             if (now - lastEncode < minInterval) return@Analyzer
             lastEncode = now
@@ -818,7 +820,9 @@ object CameraEngine {
             h264Rotation = (rot / 90) % 4
             val enc = h264
             if (codec == "h264" && enc != null) {
-                enc.feed(Yuv.toNv21(image))
+                val pts = h264Pts.incrementAndGet() * 1000L
+                rotationByPts[pts] = h264Rotation
+                enc.feed(Yuv.toNv21(image), pts)
                 // Low-rate JPEG keeps /snapshot and the MJPEG fallback alive.
                 if (now - lastSnapshotJpeg >= 500) {
                     lastSnapshotJpeg = now
@@ -868,8 +872,6 @@ object CameraEngine {
     fun frameId(): Long = frameLock.withLock { frameCounter }
     fun clientConnected() { clients.incrementAndGet(); state.update { it.copy(clients = clients.get()) } }
     fun clientDisconnected() { clients.decrementAndGet(); state.update { it.copy(clients = clients.get()) } }
-    fun audioClientConnected() { audioClients.incrementAndGet() }
-    fun audioClientDisconnected() { audioClients.decrementAndGet() }
 
     /**
      * Called by MJPEG consumers after each frame: how long the frame waited
@@ -908,50 +910,21 @@ object CameraEngine {
         }
     }
 
-    // ---------------------------------------------------------------- audio
+    // ---------------------------------------------------------------- QR scan
 
-    fun awaitAudioChunk(lastId: Long, timeoutMs: Long): ByteArray? =
-        audioCapture?.awaitChunk(lastId, timeoutMs)
+    fun startQrScan() {
+        qrResult.value = null
+        qrScanning.value = true
+    }
 
-    fun audioChunkId(): Long = audioCapture?.chunkId() ?: 0L
+    fun stopQrScan() {
+        qrScanning.value = false
+    }
 
-    fun setAudio(on: Boolean) {
-        mainHandler.post {
-            if (on) {
-                val ctx = appContext
-                val granted = ctx != null &&
-                    ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                if (!granted) {
-                    audioOn = false
-                    state.update { it.copy(audioOn = false, audioAvailable = false) }
-                    Log.log("audio", "cannot start: RECORD_AUDIO not granted")
-                    return@post
-                }
-                val typeOk = try { microphoneTypeHandler?.invoke(true) ?: true } catch (_: Exception) { false }
-                if (!typeOk) {
-                    audioOn = false
-                    state.update { it.copy(audioOn = false) }
-                    Log.log("audio", "microphone foreground type refused")
-                    return@post
-                }
-                if (audioCapture == null) audioCapture = AudioCapture()
-                val ok = audioCapture!!.start()
-                audioOn = ok
-                if (ok) {
-                    appContext?.let { prefs(it).edit().putBoolean("audioOn", true).apply() }
-                } else {
-                    try { microphoneTypeHandler?.invoke(false) } catch (_: Exception) {}
-                }
-                state.update { it.copy(audioOn = ok, audioAvailable = true) }
-            } else {
-                audioCapture?.stop()
-                audioCapture = null
-                audioOn = false
-                appContext?.let { prefs(it).edit().putBoolean("audioOn", false).apply() }
-                state.update { it.copy(audioOn = false) }
-                try { microphoneTypeHandler?.invoke(false) } catch (_: Exception) {}
-            }
-        }
+    fun consumeQrResult(): String? {
+        val t = qrResult.value
+        qrResult.value = null
+        return t
     }
 
     // ---------------------------------------------------------------- h264
@@ -961,7 +934,7 @@ object CameraEngine {
         if (codec != "h264" || !running) return
         val enc = H264Encoder(
             resW, resH, targetFps,
-            onFrame = { publishH264(it) },
+            onFrame = { data, pts -> publishH264(data, pts) },
             onError = { msg -> mainHandler.post { fallbackToMjpeg(msg) } }
         )
         if (enc.start()) {
@@ -996,17 +969,21 @@ object CameraEngine {
         }
     }
 
-    private fun publishH264(data: ByteArray) {
+    private fun publishH264(data: ByteArray, pts: Long) {
+        val rot = rotationByPts.remove(pts) ?: h264Rotation
         h264Lock.withLock {
             latestH264 = data
+            latestH264Rot = rot
             h264Counter++
             h264Cond.signalAll()
         }
+        h264Window.incrementAndGet()
         framesWindow.incrementAndGet()
         bytesWindow.addAndGet(data.size.toLong())
     }
 
-    fun awaitH264(lastId: Long, timeoutMs: Long): ByteArray? {
+    /** Returns the next framed H.264 access unit with its per-frame rotation. */
+    fun awaitH264Frame(lastId: Long, timeoutMs: Long): Pair<ByteArray, Int>? {
         h264Lock.withLock {
             val deadline = System.currentTimeMillis() + timeoutMs
             while (h264Counter <= lastId) {
@@ -1015,7 +992,8 @@ object CameraEngine {
                 if (remaining <= 0) return null
                 h264Cond.await(remaining, TimeUnit.MILLISECONDS)
             }
-            return latestH264
+            val data = latestH264 ?: return null
+            return data to latestH264Rot
         }
     }
 
@@ -1027,15 +1005,20 @@ object CameraEngine {
         scope.launch {
             var lastFrames = 0L
             var lastBytes = 0L
+            var lastH264 = 0L
             var stallSecs = 0
+            var h264StallSecs = 0
             while (running) {
                 delay(1000)
                 val f = framesWindow.get()
                 val b = bytesWindow.get()
+                val h = h264Window.get()
                 val fps = (f - lastFrames).toInt()
+                val h264Fps = (h - lastH264).toInt()
                 val kbps = ((b - lastBytes) * 8 / 1000).toInt()
                 lastFrames = f
                 lastBytes = b
+                lastH264 = h
                 // Watchdog: viewers connected but no frames means the OS or OEM
                 // silently disconnected the camera (e.g. screen off on some
                 // Android 10 devices). Re-bind quickly at first, then keep a
@@ -1048,6 +1031,18 @@ object CameraEngine {
                     }
                 } else {
                     stallSecs = 0
+                }
+                // H.264 watchdog: the 2 fps snapshot JPEGs would mask a dead
+                // encoder, so watch the encoded-frame counter separately.
+                if (codec == "h264" && clients.get() > 0 && h264Fps == 0) {
+                    h264StallSecs++
+                    if (h264StallSecs == 4) {
+                        mainHandler.post { if (running && codec == "h264") startEncoder() }
+                    } else if (h264StallSecs >= 8 && h264StallSecs % 4 == 0) {
+                        mainHandler.post { if (running) bind() }
+                    }
+                } else {
+                    h264StallSecs = 0
                 }
                 val batt = batteryInfo()
                 state.update {
@@ -1147,8 +1142,6 @@ object CameraEngine {
             .put("uptimeMs", if (s.startedAt > 0) System.currentTimeMillis() - s.startedAt else 0)
             .put("protocol", 2)
             .put("pairingRequired", appContext?.let { Pairing.requirePairing(it) } ?: true)
-            .put("audioAvailable", appContext?.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-            .put("audioOn", s.audioOn)
             .put("h264Available", s.h264Available)
             .put("wbSupported", s.wbSupported)
             .put("wbMode", s.wbMode)
@@ -1181,7 +1174,6 @@ object CameraEngine {
                 if (json.has("wbMode")) setWbMode(json.getString("wbMode"))
                 if (json.has("wbTemp")) setWbTemp(json.getInt("wbTemp"))
                 if (json.has("antibanding")) setAntibanding(json.getString("antibanding"))
-                if (json.has("audio")) setAudio(json.getBoolean("audio"))
                 if (json.has("codec")) setCodec(json.getString("codec"))
             } catch (_: Exception) {}
         }
@@ -1304,7 +1296,6 @@ object CameraEngine {
         wbTemp = p.getInt("wbTemp", 5500).coerceIn(2500, 10000)
         antibanding = p.getString("antibanding", "auto") ?: "auto"
         codec = p.getString("codec", "mjpeg") ?: "mjpeg"
-        audioOn = p.getBoolean("audioOn", false)
         state.update { it.copy(keepScreenOn = p.getBoolean("keepScreenOn", false)) }
     }
 }
