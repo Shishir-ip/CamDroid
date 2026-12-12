@@ -58,6 +58,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -79,7 +80,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -92,8 +92,8 @@ import com.shishir.camdroid.admin.LockAdmin
 import com.shishir.camdroid.engine.CameraEngine
 import com.shishir.camdroid.engine.CameraService
 import com.shishir.camdroid.engine.EngineState
-import com.shishir.camdroid.engine.Pairing
 import com.shishir.camdroid.engine.PcPair
+import com.shishir.camdroid.util.Update
 import com.shishir.camdroid.util.UpdateInfo
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -216,22 +216,42 @@ private fun LivePill(live: Boolean) {
 @Composable
 private fun UpdateBanner(update: UpdateInfo?, onSettings: () -> Unit, onDismiss: () -> Unit) {
     if (update == null) return
+    val dl by Update.downloadState.collectAsState()
     Spacer(Modifier.height(12.dp))
     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
-        Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("Update available", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Update available", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Version ${update.version}", fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (!dl.active) {
+                    Button(onClick = onSettings) { Text("Update", fontSize = 12.sp) }
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, "Dismiss", Modifier.size(18.dp))
+                }
+            }
+            if (dl.active) {
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { dl.percent / 100f },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    "Version ${update.version}", fontSize = 12.sp,
+                    "Downloading update… ${dl.percent}%", fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-            Button(onClick = onSettings) { Text("Update", fontSize = 12.sp) }
-            IconButton(onClick = onDismiss) {
-                Icon(Icons.Rounded.Close, "Dismiss", Modifier.size(18.dp))
+            } else if (dl.failed) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Download failed — open Settings to retry.", fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.error
+                )
             }
         }
     }
@@ -486,7 +506,6 @@ private fun StatTile(modifier: Modifier, value: String, label: String) {
 private fun ConnectionCard(state: EngineState) {
     val context = LocalContext.current
     val url = "http://${state.ip}:${state.port}"
-    val code = Pairing.code(context)
     val scanning by CameraEngine.qrScanning.collectAsState()
     val qrResult by CameraEngine.qrResult.collectAsState()
     var pairMsg by remember { mutableStateOf<String?>(null) }
@@ -550,26 +569,9 @@ private fun ConnectionCard(state: EngineState) {
                     color = if (pairOk) LiveGreen else MaterialTheme.colorScheme.error
                 )
             }
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "PAIRING CODE", fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        code, fontFamily = FontFamily.Monospace, fontSize = 22.sp,
-                        letterSpacing = 4.sp, fontWeight = FontWeight.SemiBold
-                    )
-                }
-                IconButton(onClick = {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("CamDroid", code))
-                }) { Icon(Icons.Rounded.ContentCopy, "Copy code", Modifier.size(18.dp)) }
-            }
+            Spacer(Modifier.height(8.dp))
             Text(
-                "In the PC app: Link → Pair via QR, then scan it here. Or type this code in the PC app.",
+                "In the PC app: Link → Pair via QR, then scan it here. Both devices connect automatically.",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             HorizontalDivider(Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)

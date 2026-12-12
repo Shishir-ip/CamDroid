@@ -20,7 +20,7 @@ import { startStream, fetchInfo, fetchInfoRetry, sendSet, lockPhone, setAuthToke
 import { startH264, h264Supported } from './pipeline/h264.js';
 import { initVision, processFrame, consumeMask, onGesture, gesturesAvailable } from './pipeline/vision.js';
 import { loadLutFile } from './pipeline/lut.js';
-import { pipeline, DEFAULT_ADJ, DEFAULT_FX, applyPreset, cropRegion } from './store.js';
+import { pipeline, DEFAULT_ADJ, DEFAULT_FX, applyPreset, outputDims, previewAspect } from './store.js';
 import { displayToSource } from './pipeline/framing.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -96,6 +96,8 @@ export default function App() {
   // Explicit PC-side codec choice (null = follow the phone). Set immediately on
   // user toggle or H.264 failure so the stream restarts without waiting for polling.
   const [streamCodec, setStreamCodec] = useState(null);
+  // Stream-carried rotation (H.264): reshapes the preview when the phone turns.
+  const [streamRot, setStreamRot] = useState(0);
 
   const canvasRef = useRef(null);
   const wrapRef = useRef(null);
@@ -234,7 +236,7 @@ export default function App() {
       if (inf.pairingRequired && !tok && device.transport !== 'usb') {
         setPairTarget(device);
         setStatus('scanning');
-        toast.warn('This phone needs pairing — scan the PC QR from the phone app, or enter its code');
+        toast.warn('This phone needs pairing — scan the PC QR code from the phone app');
         return;
       }
       setCurrent(device);
@@ -309,14 +311,7 @@ export default function App() {
     const gl = glRef.current;
     const canvas = canvasRef.current;
     if (!gl || !canvas) return;
-    let sw = bmp.width, sh = bmp.height;
-    if (pipeline.fx.cropOn) {
-      const r = cropRegion(bmp.width, bmp.height, pipeline.fx);
-      sw = Math.round(r.w); sh = Math.round(r.h);
-    }
-    sw = Math.min(3840, sw); sh = Math.min(2160, sh);
-    sw -= sw % 2; sh -= sh % 2;
-    if (sw < 64 || sh < 64) return;
+    const { w: sw, h: sh } = outputDims(bmp.width, bmp.height, pipeline.fx);
     if (canvas.width !== sw || canvas.height !== sh) { canvas.width = sw; canvas.height = sh; }
     gl.render();                       // upright display pass
     const rgba = gl.renderToOutput(sw, sh); // zero-copy top-down output
@@ -394,9 +389,13 @@ export default function App() {
           if (cancelled) break;
           if (useH264) {
             pipeline.streamRotate = 0;
+            setStreamRot(0);
             await startH264(current.host, current.port, {
               onOpen: () => { h264Fails = 0; setStatus('live'); delayMs = 600; },
-              onFrame: (bmp, rot) => { pipeline.streamRotate = rot; handleBitmapRef.current(bmp, performance.now()); },
+              onFrame: (bmp, rot) => {
+                if (rot !== pipeline.streamRotate) { pipeline.streamRotate = rot; setStreamRot(rot); }
+                handleBitmapRef.current(bmp, performance.now());
+              },
               onError: (msg) => {
                 if (fellBack) return;
                 fellBack = true;
@@ -407,6 +406,7 @@ export default function App() {
             }, ctrl.signal);
           } else {
             pipeline.streamRotate = 0;
+            setStreamRot(0);
             // Latest-frame-wins decoding: never let async JPEG decodes finish
             // out of order (that shows as jitter/flicker), never queue stale frames.
             let latest = null;
@@ -573,7 +573,8 @@ export default function App() {
     };
   }, []);
 
-  // canvas sizing
+  // canvas sizing — the preview always has the selected output shape (or the
+  // crop window's shape), so the feed is never squeezed into the container.
   useEffect(() => {
     const wrap = wrapRef.current;
     const canvas = canvasRef.current;
@@ -581,31 +582,32 @@ export default function App() {
     const apply = () => {
       const srcW = pipeline.stats.width || 1280;
       const srcH = pipeline.stats.height || 720;
+      let nw, nh;
       if (pipeline.vcamActive) {
-        let sw = srcW, sh = srcH;
-        if (pipeline.fx.cropOn) { const r = cropRegion(srcW, srcH, pipeline.fx); sw = Math.round(r.w); sh = Math.round(r.h); }
-        sw = Math.min(3840, sw); sh = Math.min(2160, sh);
-        canvas.width = sw - (sw % 2); canvas.height = sh - (sh % 2);
+        const d = outputDims(srcW, srcH, pipeline.fx);
+        nw = d.w; nh = d.h;
       } else {
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const a = previewAspect(srcW, srcH, pipeline.fx);
         const r = wrap.getBoundingClientRect();
-        let tw = r.width, th = r.height;
-        if (pipeline.fx.cropOn && pipeline.stats.width) {
-          const reg = cropRegion(srcW, srcH, pipeline.fx);
-          const a = reg.w / reg.h;
-          if (r.width / r.height > a) { th = r.height; tw = r.height * a; }
-          else { tw = r.width; th = r.width / a; }
-        }
-        canvas.width = Math.max(320, Math.min(2560, Math.round(tw * dpr)));
-        canvas.height = Math.max(180, Math.min(1440, Math.round(th * dpr)));
+        let tw, th;
+        if (r.width / r.height > a) { th = r.height; tw = th * a; }
+        else { tw = r.width; th = tw / a; }
+        let scale = Math.min(window.devicePixelRatio || 1, 2);
+        if (tw * scale > 2560) scale = 2560 / tw;
+        if (th * scale > 1440) scale = 1440 / th;
+        nw = Math.max(2, Math.round(tw * scale));
+        nh = Math.max(2, Math.round(th * scale));
       }
+      // Assign only on change: writing canvas.width clears the bitmap.
+      if (canvas.width !== nw) canvas.width = nw;
+      if (canvas.height !== nh) canvas.height = nh;
       setCanvasTick((t) => t + 1);
     };
     apply();
     const ro = new ResizeObserver(apply);
     ro.observe(wrap);
     return () => ro.disconnect();
-  }, [vcam.active, fx.cropOn, fx.cropAspect, fx.cropZoom]);
+  }, [vcam.active, fx.cropOn, fx.cropAspect, fx.cropZoom, fx.outAspect, fx.fitMode, fx.rotate, streamRot, status, info?.width, info?.height]);
 
   // ---------------------------------------------------------------- state sync
   const setAdj = (patch) => {
@@ -758,15 +760,13 @@ export default function App() {
   const onSnapshotRef = useRef(onSnapshot); onSnapshotRef.current = onSnapshot;
 
   // ---------------------------------------------------------------- misc handlers
-  const onVideoClick = (e) => {
+  // Tap-to-focus, routed from the framing overlay (normalized canvas coords).
+  const focusAt = (nx, ny) => {
     const d = currentRef.current;
     if (!d || status !== 'live' || pipeline.fx.cropOn) return;
     const canvas = canvasRef.current;
     const sw = pipeline.stats.width, sh = pipeline.stats.height;
     if (!canvas || !sw) return;
-    const rect = canvas.getBoundingClientRect();
-    const nx = (e.clientX - rect.left) / rect.width;
-    const ny = (e.clientY - rect.top) / rect.height;
     const src = displayToSource(nx, ny, canvas.width, canvas.height, sw, sh, pipeline.fx);
     const x = Math.min(1, Math.max(0, src[0]));
     const y = Math.min(1, Math.max(0, 1 - src[1]));
@@ -927,7 +927,7 @@ export default function App() {
         <div className="stage">
           <div className="video-wrap" ref={wrapRef}>
             <div className="canvas-holder" ref={holderRef}>
-              <canvas ref={canvasRef} onClick={onVideoClick} />
+              <canvas ref={canvasRef} />
               {fx.grid && live && (
                 <div className="grid-overlay">
                   <div className="gl" style={{ left: '33.3%', top: 0, bottom: 0, width: 1 }} />
@@ -936,7 +936,7 @@ export default function App() {
                   <div className="gl" style={{ top: '66.6%', left: 0, right: 0, height: 1 }} />
                 </div>
               )}
-              {live && <CropOverlay fx={fx} setFx={setFx} canvasRef={canvasRef} tick={canvasTick} />}
+              {live && <CropOverlay fx={fx} setFx={setFx} canvasRef={canvasRef} tick={canvasTick} onTap={focusAt} />}
             </div>
             {live && (
               <>

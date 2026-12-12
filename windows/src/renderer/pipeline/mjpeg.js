@@ -146,27 +146,6 @@ export async function lockPhone(host, port) {
   }
 }
 
-/** Exchange the 6-digit pairing code for a token. */
-export async function pairPhone(host, port, code) {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 5000);
-  try {
-    const resp = await fetch(`http://${host}:${port}/pair`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code }),
-      signal: ctrl.signal
-    });
-    const j = await resp.json();
-    if (j.ok && j.token) { setAuthToken(host, port, j.token); return { ok: true, token: j.token }; }
-    return { ok: false, error: j.error || 'Wrong code' };
-  } catch (e) {
-    return { ok: false, error: 'Could not reach the phone' };
-  } finally {
-    clearTimeout(t);
-  }
-}
-
 /** Fetch the phone's log ring buffer (for the bundled diagnostics export). */
 export async function fetchPhoneLog(host, port) {
   const ctrl = new AbortController();

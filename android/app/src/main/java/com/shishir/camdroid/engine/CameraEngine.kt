@@ -422,11 +422,26 @@ object CameraEngine {
     private fun applyEffective(rebind: Boolean = true) {
         val minimal = latencyMode == "minimal" || (latencyMode == "auto" && autoDown)
         val target = if (minimal) Size(640, 480) else pickCaptureSize(userPreset, userAspect)
-        val w = target.width
-        val h = target.height
-        val q = if (minimal) 55 else userQuality
-        val f = if (minimal) 24 else userFps
+        var w = target.width
+        var h = target.height
+        var q = if (minimal) 55 else userQuality
+        var f = if (minimal) 24 else userFps
+        // Slow link (e.g. a laptop hotspot): cap the bitrate-heavy settings in
+        // ANY mode so the stream stays fluid, and recover when the link is fast
+        // again. Without this, FHD MJPEG (~11 Mbit/s) collapses to 2-3 fps on a
+        // congested hotspot link.
+        if (netSlow && !minimal) {
+            val long = maxOf(w, h)
+            if (long > 1280) {
+                val k = 1280f / long
+                w = (w * k).toInt()
+                h = (h * k).toInt()
+            }
+            q = minOf(q, 55)
+            f = minOf(f, 30)
+        }
         val resChanged = w != resW || h != resH
+        val fpsChanged = f != targetFps
         resW = w; resH = h; quality = q; targetFps = f
         state.update {
             it.copy(
@@ -434,7 +449,9 @@ object CameraEngine {
                 preset = userPreset, aspect = userAspect, latencyMode = latencyMode
             )
         }
-        if (rebind && resChanged && running) mainHandler.post { bind() }
+        // fps changes need a rebind too: the AE target-fps range is applied at
+        // bind time (that is what actually makes 60 fps happen).
+        if (rebind && running && (resChanged || fpsChanged)) mainHandler.post { bind() }
     }
 
     // Friendly resolution presets map to a target long-edge pixel count.
@@ -553,6 +570,26 @@ object CameraEngine {
             .build()
     }
 
+    /**
+     * Best AE target-fps range for the requested rate. Without an explicit
+     * range the camera runs at its default (usually 30, and it drops further
+     * in low light) — this is what actually makes 60 fps happen on devices
+     * that support it. Falls back to the widest / fastest available range.
+     */
+    private fun pickFpsRange(target: Int): android.util.Range<Int>? {
+        val ctx = appContext ?: return null
+        val id = currentLens?.physicalId ?: currentLens?.id ?: return null
+        return try {
+            val cm = ctx.getSystemService(CameraManager::class.java)
+            val ranges = cm.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                ?: return null
+            ranges.firstOrNull { it.lower == target && it.upper == target }
+                ?: ranges.filter { it.upper >= target && it.lower <= target }.maxByOrNull { it.upper }
+                ?: ranges.maxByOrNull { it.upper }
+        } catch (_: Exception) { null }
+    }
+
     private fun bind() {
         val p = provider ?: return
         val o = owner ?: return
@@ -565,6 +602,7 @@ object CameraEngine {
                 CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
 
             val usePhysical = lens?.physicalId != null
+            val fpsRange = pickFpsRange(targetFps)
             // Rotation is applied manually from the physical device sensor so the
             // output orientation is correct even with the screen off.
             val ab = ImageAnalysis.Builder()
@@ -575,6 +613,14 @@ object CameraEngine {
             if (usePhysical) {
                 Camera2Interop.Extender(ab).setPhysicalCameraId(lens!!.physicalId!!)
                 Camera2Interop.Extender(pb).setPhysicalCameraId(lens.physicalId!!)
+            }
+            if (fpsRange != null) {
+                Camera2Interop.Extender(ab).setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange
+                )
+                Camera2Interop.Extender(pb).setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange
+                )
             }
             val ia = ab.build()
             ia.setAnalyzer(analysisExecutor, analyzer)
@@ -593,10 +639,19 @@ object CameraEngine {
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageRotationEnabled(false)
                     .setResolutionSelector(resolutionSelector())
+                val pb2 = Preview.Builder().setResolutionSelector(resolutionSelector())
+                if (fpsRange != null) {
+                    Camera2Interop.Extender(ab2).setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange
+                    )
+                    Camera2Interop.Extender(pb2).setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange
+                    )
+                }
                 val ia2 = ab2.build()
                 ia2.setAnalyzer(analysisExecutor, analyzer)
                 analysis = ia2
-                val pv2 = Preview.Builder().setResolutionSelector(resolutionSelector()).build()
+                val pv2 = pb2.build()
                 surfaceProvider?.let { pv2.setSurfaceProvider(it) }
                 preview = pv2
                 if (surfaceProvider != null) p.bindToLifecycle(o, selector, pv2, ia2)
@@ -927,10 +982,11 @@ object CameraEngine {
         if (changed) {
             state.update { it.copy(netSlow = netSlow) }
             mainHandler.post {
-                if (latencyMode == "auto") {
-                    evaluateAuto()
-                    applyEffective()
-                }
+                if (latencyMode == "auto") evaluateAuto()
+                // Adapt in every mode: cap resolution/quality/fps on a slow link
+                // and restore them when it recovers.
+                applyEffective()
+                if (codec == "h264") startEncoder() // re-apply the bitrate cap
             }
         }
     }
@@ -959,6 +1015,7 @@ object CameraEngine {
         if (codec != "h264" || !running) return
         val enc = H264Encoder(
             resW, resH, targetFps,
+            bitrateScale = if (netSlow) 0.5f else 1f,
             onFrame = { data, pts -> publishH264(data, pts) },
             onError = { msg -> mainHandler.post { fallbackToMjpeg(msg) } }
         )

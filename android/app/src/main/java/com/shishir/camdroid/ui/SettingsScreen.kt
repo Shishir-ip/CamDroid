@@ -49,7 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -110,13 +109,12 @@ fun SettingsScreen(themeMode: String, onTheme: (String) -> Unit, onBack: () -> U
         SettingsCard {
             SectionLabel("Pairing & security")
             Spacer(Modifier.height(6.dp))
-            var code by remember { mutableStateOf(Pairing.code(context)) }
-            var requirePairing by remember { mutableStateOf(Pairing.requirePairing(context)) }
             Text(
-                code, fontFamily = FontFamily.Monospace, fontSize = 22.sp,
-                letterSpacing = 4.sp, fontWeight = FontWeight.SemiBold
+                "Pair by scanning the QR code shown in the PC app — no code to type. A secure token protects the connection.",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(10.dp))
+            var requirePairing by remember { mutableStateOf(Pairing.requirePairing(context)) }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(
                     "Require pairing for Wi-Fi", fontSize = 13.sp,
@@ -134,15 +132,12 @@ fun SettingsScreen(themeMode: String, onTheme: (String) -> Unit, onBack: () -> U
             )
             Spacer(Modifier.height(12.dp))
             OutlinedButton(
-                onClick = {
-                    Pairing.regenerate(context)
-                    code = Pairing.code(context)
-                },
+                onClick = { Pairing.regenerate(context) },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("Regenerate code") }
+            ) { Text("Reset pairing (forget paired PCs)") }
             Spacer(Modifier.height(8.dp))
             Text(
-                "Regenerating disconnects paired PCs — they must pair again with the new code.",
+                "Resetting disconnects paired PCs — they must scan the QR code again.",
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -334,10 +329,30 @@ fun SettingsScreen(themeMode: String, onTheme: (String) -> Unit, onBack: () -> U
                     fontSize = 13.sp, fontWeight = FontWeight.Medium
                 )
                 Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = { updateInfo?.let { Update.downloadAndInstall(context, it) } },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Download & install") }
+                val dl by Update.downloadState.collectAsState()
+                if (dl.active) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { dl.percent / 100f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Downloading… ${dl.percent}%", fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Button(
+                        onClick = { updateInfo?.let { Update.downloadAndInstall(context, it) } },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (dl.failed) "Retry download" else "Download & install") }
+                    if (dl.failed) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "The download failed. Check your connection and retry.",
+                            fontSize = 12.sp, color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(10.dp))
             Text(

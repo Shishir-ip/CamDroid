@@ -27,6 +27,9 @@ uniform float uMirror;
 uniform int uRotate;
 uniform vec2 uTexel;
 uniform float uAspect;
+uniform float uFillBlur;
+uniform vec2 uContain;
+uniform vec2 uCropAbs;
 
 uniform float uExposure, uBrightness, uContrast;
 uniform float uHighlights, uShadows, uWhites, uBlacks;
@@ -85,6 +88,30 @@ vec3 blurSample(vec2 uv) {
   return b / 20.0;
 }
 
+// Wide two-ring blur for the blurred bars in "blur fill" mode.
+vec3 fillBlur(vec2 uv) {
+  vec2 r = 34.0 * uTexel;
+  vec3 b = texture(uFrame, uv).rgb * 2.0;
+  b += texture(uFrame, uv + vec2( r.x, 0.0)).rgb;
+  b += texture(uFrame, uv + vec2(-r.x, 0.0)).rgb;
+  b += texture(uFrame, uv + vec2(0.0,  r.y)).rgb;
+  b += texture(uFrame, uv + vec2(0.0, -r.y)).rgb;
+  b += texture(uFrame, uv + vec2( r.x,  r.y)).rgb;
+  b += texture(uFrame, uv + vec2(-r.x,  r.y)).rgb;
+  b += texture(uFrame, uv + vec2( r.x, -r.y)).rgb;
+  b += texture(uFrame, uv + vec2(-r.x, -r.y)).rgb;
+  vec2 r2 = r * 2.2;
+  b += texture(uFrame, uv + vec2( r2.x, 0.0)).rgb * 0.5;
+  b += texture(uFrame, uv + vec2(-r2.x, 0.0)).rgb * 0.5;
+  b += texture(uFrame, uv + vec2(0.0,  r2.y)).rgb * 0.5;
+  b += texture(uFrame, uv + vec2(0.0, -r2.y)).rgb * 0.5;
+  b += texture(uFrame, uv + vec2( r2.x,  r2.y)).rgb * 0.5;
+  b += texture(uFrame, uv + vec2(-r2.x,  r2.y)).rgb * 0.5;
+  b += texture(uFrame, uv + vec2( r2.x, -r2.y)).rgb * 0.5;
+  b += texture(uFrame, uv + vec2(-r2.x, -r2.y)).rgb * 0.5;
+  return b / 14.0;
+}
+
 // Cheap 3x3 box for low-light denoise.
 vec3 box3(vec2 uv) {
   vec3 s = vec3(0.0);
@@ -105,8 +132,24 @@ float skinMask(vec3 c) {
 
 void main() {
   vec2 uv = mapUv(vUv);
+  bool fillBg = false;
+  // Blur fill: the full feed sits undistorted in the middle; the bars show a
+  // heavily blurred, stretched copy of the frame instead of black or squeeze.
+  if (uFillBlur > 0.5) {
+    vec2 p = vUv - 0.5;
+    if (abs(p.x) <= uContain.x * 0.5 && abs(p.y) <= uContain.y * 0.5) {
+      vec2 q = p / uContain;
+      if (uMirror > 0.5) q.x = -q.x;
+      if (uRotate == 1) q = vec2(-q.y, q.x);
+      else if (uRotate == 2) q = -q;
+      else if (uRotate == 3) q = vec2(q.y, -q.x);
+      uv = q * uCropAbs + uCropCenter;
+    } else {
+      fillBg = true;
+    }
+  }
   if (uFlipY > 0.5) uv.y = 1.0 - uv.y;
-  vec3 c = texture(uFrame, uv).rgb;
+  vec3 c = fillBg ? fillBlur(uv) : texture(uFrame, uv).rgb;
 
   // Split compare: left of the divider shows the untouched original.
   if (uSplit > 0.0 && vUv.x < uSplit) {
@@ -248,7 +291,8 @@ export class GlPipeline {
       'uShadows', 'uWhites', 'uBlacks', 'uTemp', 'uTint', 'uHue', 'uSaturation',
       'uVibrance', 'uGamma', 'uSharp', 'uBlurOn', 'uVignette', 'uGrain', 'uTime',
       'uBypass', 'uBlurRad', 'uFlipY', 'uBgOn', 'uBgHas', 'uBgFit', 'uSplit',
-      'uSkinProtect', 'uLowLight', 'uLift', 'uGammaC', 'uGain', 'uLutOn', 'uLutSize'
+      'uSkinProtect', 'uLowLight', 'uLift', 'uGammaC', 'uGain', 'uLutOn', 'uLutSize',
+      'uFillBlur', 'uContain', 'uCropAbs'
     ];
     for (const n of names) this.u[n] = gl.getUniformLocation(prog, n);
 
@@ -347,16 +391,21 @@ export class GlPipeline {
     const cw = flip ? this.canvas.width : this.outW;
     const ch = flip ? this.canvas.height : this.outH;
     const rot = effRotate(fx);
-    const srcAspect = this.srcW / this.srcH;
-    const rotated = rot % 2 === 1;
-    const effAspect = rotated ? 1 / srcAspect : srcAspect;
+    const region = fx.cropOn ? cropRegion(this.srcW, this.srcH, fx) : null;
+    const contentW = region ? region.w : this.srcW;
+    const contentH = region ? region.h : this.srcH;
+    const contentAspect = contentW / contentH;
     const dispAspect = cw / ch;
-    const fitX = Math.min(1, effAspect / dispAspect);
-    const fitY = Math.min(1, dispAspect / effAspect);
+    // Cover-fit computed in the (rotated) source frame: the sampled region
+    // always matches the canvas aspect, so the image is cropped to fill —
+    // never stretched/squeezed. (The old contain-in-UV fit squeezed.)
+    const dispSrc = rot % 2 === 1 ? ch / cw : cw / ch;
+    const fitX = Math.min(1, dispSrc / contentAspect);
+    const fitY = Math.min(1, contentAspect / dispSrc);
 
     let scaleX = 1, scaleY = 1, cx = 0.5, cy = 0.5;
     if (fx.cropOn) {
-      const r = cropRegion(this.srcW, this.srcH, fx);
+      const r = region;
       scaleX = (r.w / this.srcW) / Math.max(fitX, 1e-6);
       scaleY = (r.h / this.srcH) / Math.max(fitY, 1e-6);
       cx = r.cx; cy = r.cy;
@@ -393,6 +442,14 @@ export class GlPipeline {
     gl.uniform2f(u.uFit, fitX, fitY);
     gl.uniform2f(u.uCropCenter, cx, cy);
     gl.uniform2f(u.uCropScale, scaleX, scaleY);
+    // Blur-fill geometry: contain rect of the (rotated) content in canvas space,
+    // plus the absolute crop scale used inside that rect.
+    const effDispAspect = rot % 2 === 1 ? contentH / contentW : contentW / contentH;
+    const containX = Math.min(1, effDispAspect / dispAspect);
+    const containY = Math.min(1, dispAspect / effDispAspect);
+    gl.uniform1f(u.uFillBlur, fx.fitMode === 'blur' ? 1 : 0);
+    gl.uniform2f(u.uContain, containX, containY);
+    gl.uniform2f(u.uCropAbs, scaleX * fitX, scaleY * fitY);
     gl.uniform1f(u.uMirror, fx.mirror ? 1 : 0);
     gl.uniform1i(u.uRotate, rot);
     gl.uniform2f(u.uTexel, 1 / this.srcW, 1 / this.srcH);
@@ -537,6 +594,7 @@ export class GlPipeline {
     gl.uniform1f(u.uMirror, 0);
     gl.uniform1f(u.uBypass, 1);
     gl.uniform1f(u.uSplit, 0);
+    gl.uniform1f(u.uFillBlur, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, this._smallBuf);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);

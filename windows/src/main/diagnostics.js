@@ -73,7 +73,7 @@ async function diagnose(host, port) {
       checks.push({
         id: 'pairing', label: 'Pairing', status: 'warn',
         detail: 'This phone requires pairing for Wi-Fi access',
-        hint: 'Link → Pair via QR, then scan it with the phone app — or enter the phone’s 6-digit code.'
+        hint: 'Link → Pair via QR, then scan it with the phone app.'
       });
     }
     if (!isLoopback && ifaces.length) {
@@ -92,7 +92,7 @@ async function diagnose(host, port) {
 
   if (p.reachable && p.status === 401) {
     checks.push({ id: 'reach', label: 'Phone reachable', status: 'pass', detail: 'Server responded (auth required)', hint: null });
-    checks.push({ id: 'pairing', label: 'Pairing', status: 'fail', detail: 'Access denied — not paired', hint: 'Link → Pair via QR and scan it with the phone app, or enter its pairing code.' });
+    checks.push({ id: 'pairing', label: 'Pairing', status: 'fail', detail: 'Access denied — not paired', hint: 'Link → Pair via QR and scan it with the phone app.' });
     return { ok: false, checks };
   }
 

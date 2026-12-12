@@ -71,9 +71,41 @@ export default function EffectsPanel({ fx, setFx, bgName, onPickBg, gesturesAvai
       </Card>
 
       <Card title="Crop & framing" icon={<Icon name="crop" size={14} />}>
+        <div className="ctl">
+          <div className="ctl-head"><label>Output shape</label></div>
+          <Segmented
+            value={fx.outAspect || '16:9'}
+            options={[
+              { value: 'auto', label: 'Auto' },
+              { value: '16:9', label: '16:9' },
+              { value: '9:16', label: '9:16' },
+              { value: '4:3', label: '4:3' },
+              { value: '3:4', label: '3:4' },
+              { value: '1:1', label: '1:1' },
+              { value: '21:9', label: '21:9' }
+            ]}
+            onChange={set('outAspect')}
+          />
+        </div>
+        <div className="ctl">
+          <div className="ctl-head"><label>Fit</label></div>
+          <Segmented
+            value={fx.fitMode || 'crop'}
+            options={[
+              { value: 'crop', label: 'Crop to fill' },
+              { value: 'blur', label: 'Blur fill' }
+            ]}
+            onChange={set('fitMode')}
+          />
+        </div>
+        <div className="hint">
+          {(fx.fitMode || 'crop') === 'crop'
+            ? 'The feed fills the output shape by cropping — never squeezed. Portrait phone + 16:9 output crops the middle.'
+            : 'The full feed stays visible in the middle; gaps are filled with a blurred copy of the video.'}
+        </div>
         <Toggle
           label="Manual crop (pan & scan)"
-          sub="Drag the window on the video to reframe anywhere"
+          sub="Scroll on the video to zoom, drag to reposition"
           checked={fx.cropOn}
           onChange={set('cropOn')}
         />
@@ -85,14 +117,17 @@ export default function EffectsPanel({ fx, setFx, bgName, onPickBg, gesturesAvai
               onChange={set('cropZoom')} onReset={() => set('cropZoom')(1.5)}
             />
             <div className="ctl">
-              <div className="ctl-head"><label>Output aspect</label></div>
+              <div className="ctl-head"><label>Crop window aspect</label></div>
               <Segmented
                 value={fx.cropAspect}
                 options={[
                   { value: 'free', label: 'Free' },
                   { value: '16:9', label: '16:9' },
+                  { value: '9:16', label: '9:16' },
                   { value: '4:3', label: '4:3' },
-                  { value: '1:1', label: '1:1' }
+                  { value: '3:4', label: '3:4' },
+                  { value: '1:1', label: '1:1' },
+                  { value: '21:9', label: '21:9' }
                 ]}
                 onChange={set('cropAspect')}
               />
@@ -106,8 +141,8 @@ export default function EffectsPanel({ fx, setFx, bgName, onPickBg, gesturesAvai
           </>
         )}
         <div className="hint">
-          The virtual camera outputs exactly this window — crop a 16:9 frame out of a
-          4:3 sensor, or punch in and pan to any corner. Scroll on the video to zoom.
+          With manual crop on, the virtual camera outputs exactly the crop window.
+          Scroll on the video to zoom, drag to pan — no need to open this panel.
         </div>
       </Card>
 

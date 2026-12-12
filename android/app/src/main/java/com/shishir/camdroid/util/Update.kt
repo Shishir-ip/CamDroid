@@ -13,6 +13,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.shishir.camdroid.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -21,9 +22,19 @@ import java.net.URL
 
 data class UpdateInfo(val version: String, val url: String, val notes: String, val size: Long)
 
+/** In-app download progress so the user sees the download before the installer. */
+data class UpdateDownloadState(
+    val active: Boolean = false,
+    val percent: Int = 0,
+    val failed: Boolean = false
+)
+
 object Update {
 
     @Volatile private var pendingInstall: File? = null
+
+    val downloadState = kotlinx.coroutines.flow.MutableStateFlow(UpdateDownloadState())
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
 
     /** Latest GitHub release if newer than the installed version, else null. */
     suspend fun check(): UpdateInfo? = withContext(Dispatchers.IO) {
@@ -83,7 +94,7 @@ object Update {
         return false
     }
 
-    /** Downloads the APK via DownloadManager, then launches the installer. */
+    /** Downloads the APK via DownloadManager with in-app progress, then installs. */
     fun downloadAndInstall(context: Context, info: UpdateInfo) {
         try {
             val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return
@@ -99,14 +110,50 @@ object Update {
                 .setDestinationUri(Uri.fromFile(file))
             val id = dm.enqueue(req)
             Log.log("update", "downloading ${info.version} (id $id)")
+            downloadState.value = UpdateDownloadState(active = true, percent = 0)
+            // Poll progress so the UI shows a real percentage while downloading.
+            scope.launch {
+                while (downloadState.value.active) {
+                    val q = DownloadManager.Query().setFilterById(id)
+                    var done = false
+                    try {
+                        dm.query(q)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                                val soFar = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                                val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                                when (status) {
+                                    DownloadManager.STATUS_SUCCESSFUL -> {
+                                        downloadState.value = UpdateDownloadState(active = false, percent = 100)
+                                        done = true
+                                    }
+                                    DownloadManager.STATUS_FAILED -> {
+                                        downloadState.value = UpdateDownloadState(active = false, failed = true)
+                                        Log.log("update", "download failed (status $status)")
+                                        done = true
+                                    }
+                                    else -> {
+                                        val pct = if (total > 0) ((soFar * 100) / total).toInt().coerceIn(0, 99) else 0
+                                        downloadState.value = UpdateDownloadState(active = true, percent = pct)
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {}
+                    if (done) break
+                    kotlinx.coroutines.delay(400)
+                }
+            }
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(c: Context, i: Intent) {
                     val doneId = i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
                     if (doneId != id) return
                     try { c.unregisterReceiver(this) } catch (_: Exception) {}
+                    downloadState.value = UpdateDownloadState(active = false, percent = 100)
                     if (file.exists() && file.length() > 0) {
                         installApk(c, file)
                     } else {
+                        downloadState.value = UpdateDownloadState(active = false, failed = true)
                         Log.log("update", "download failed or empty file")
                     }
                 }
@@ -117,6 +164,7 @@ object Update {
                 ContextCompat.RECEIVER_EXPORTED
             )
         } catch (e: Exception) {
+            downloadState.value = UpdateDownloadState(active = false, failed = true)
             Log.log("update", "download failed: ${e.message}")
         }
     }

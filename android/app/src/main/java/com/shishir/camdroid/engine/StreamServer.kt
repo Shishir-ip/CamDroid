@@ -23,6 +23,22 @@ import java.io.InputStream
  */
 class StreamServer(private val engine: CameraEngine, port: Int) : NanoHTTPD(port) {
 
+    init {
+        // TCP_NODELAY on every accepted socket. Without it, Nagle + delayed-ACK
+        // interaction stalls each small MJPEG/H.264 write by up to 200 ms —
+        // barely visible on fast Wi-Fi, but it collapses a hotspot link to
+        // 2-3 fps. This is the single biggest streaming-latency fix.
+        setServerSocketFactory { NoDelayServerSocket() }
+    }
+
+    private class NoDelayServerSocket : java.net.ServerSocket() {
+        override fun accept(): java.net.Socket {
+            val s = super.accept()
+            try { s.tcpNoDelay = true } catch (_: Exception) {}
+            return s
+        }
+    }
+
     // /pair brute-force protection: 5 failures within 60s -> 60s block.
     private var failCount = 0
     private var windowStart = 0L

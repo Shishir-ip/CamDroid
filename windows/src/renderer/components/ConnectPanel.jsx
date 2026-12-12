@@ -69,7 +69,7 @@ export default function ConnectPanel({
         >
           Connect
         </button>
-        <div className="hint">The phone app shows its IP and a pairing code on the main screen. Easiest: use “Pair via QR” above.</div>
+        <div className="hint">The phone app shows its IP on the main screen. Easiest: use “Pair via QR” above.</div>
       </Card>
 
       <Card title="Troubleshoot" icon={<Icon name="alert" size={14} />}>

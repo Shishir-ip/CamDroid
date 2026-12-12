@@ -26,15 +26,16 @@ CamDroid is a free, open-source **phone-as-webcam** app: a minimal Android app s
 **Connection**
 - 📶 **Wi-Fi** with automatic discovery (mDNS) — open both apps and they find each other
 - 🔌 **USB** via ADB — plug in the cable and the Windows app connects automatically
-- 🔳 **QR pairing** — the PC shows a QR code; scan it with the phone app and both connect automatically
-- 🔐 **Pairing / PIN protection** for the wireless stream — only paired PCs can view your camera
+- 🔳 **QR pairing** — the PC shows a QR code; scan it with the phone app and both connect automatically. Works on shared Wi-Fi **and on the laptop's hotspot** (the QR carries every PC address)
+- 🔐 **Token-secured pairing** for the wireless stream — only paired PCs can view your camera
 - 🔁 Auto-reconnect to your last phone whenever it appears, with connection **diagnostics** that tell you *why* a link failed (Wi-Fi off, different subnet, firewall)
 - 🧠 **Remembers your phone** — pair once; stop/start the stream or change Wi-Fi and it reconnects automatically with the same quality, no re-scanning. Your color grading, effects and camera settings are saved per phone and restored on every connect
 
 **Video & camera control (from the PC)**
 - 🎥 Every phone lens: ultra-wide, main, telephoto, front
 - 🖥️ Resolution presets — **SD, HD, Full HD, QHD, UHD/4K** — matched to what your phone actually supports (never above 4K)
-- 📐 Aspect ratios **16:9** and **4:3**, for both portrait and landscape output
+- 📐 Output shapes **16:9, 9:16, 4:3, 3:4, 1:1, 21:9** (or Auto) — the feed is **cropped to fill, never squeezed**; or keep the full feed and fill the gaps with a **blurred background**
+- 🖱️ **Scroll to zoom, drag to pan** directly on the live preview — reframe the shot with the mouse
 - 🔄 Orientation: **Auto** (follows how you hold the phone), **Portrait**, **Landscape** — works with the screen off
 - ⚡ Latency modes: **Normal**, **Minimal** (lowest latency & heat), **Auto** (steps down when the phone heats up or battery is low)
 - 🎞️ **Hardware H.264** transport (MediaCodec → GPU WebCodecs decode) — far less bandwidth and heat than MJPEG, with automatic fallback
@@ -51,7 +52,7 @@ CamDroid is a free, open-source **phone-as-webcam** app: a minimal Android app s
 - ⏺️ **Hardware-accelerated MP4 recording** and PNG snapshots
 - 🖼️ **Picture-in-picture** second phone/screen
 - ⌨️ **Command palette (Ctrl+K)**, hotkeys, dark/light themes, tray mode, always-on-top, launch at startup
-- ⬆️ **In-app update check** with one-click download of the latest release
+- ⬆️ **In-app update check** with one-click download of the latest release and a live **download-progress bar** (both apps)
 
 **Android**
 - 🔒 Real screen-lock button — turn the screen off while the camera keeps streaming (foreground service + wake/Wi-Fi locks)
@@ -117,7 +118,7 @@ Android (CameraX → NV21 → MJPEG or H.264)  ──HTTP──▶  Windows (Web
 
 - The phone encodes camera frames as **MJPEG** (default) or **hardware H.264** and serves them with a control API over HTTP (port 8765).
 - The Windows app decodes frames (GPU WebCodecs for H.264), applies GPU color/effects processing, and pushes each processed frame straight into the virtual camera — no extra timers, minimal latency.
-- Wi-Fi uses mDNS discovery; USB uses ADB TCP forwarding (not UVC). QR pairing and a PIN/token protect the wireless stream.
+- Wi-Fi uses mDNS discovery; USB uses ADB TCP forwarding (not UVC). QR pairing with token authentication protects the wireless stream.
 
 ## FAQ
 
@@ -137,7 +138,7 @@ Continuous camera + encoding is CPU-heavy. Switch the codec to **H.264** (hardwa
 Presets map to the closest size your phone's camera actually supports, capped at 4K. If a phone can't do UHD, it falls back to its best available size — the status always shows the real capture resolution.
 
 **Is my video private?**
-Yes. Everything stays on your local network (or the USB cable). No accounts, no cloud, no analytics. The wireless stream supports **pairing with a PIN/token**, so only a PC you've paired can view your camera. For open networks you can still require pairing before anyone connects.
+Yes. Everything stays on your local network (or the USB cable). No accounts, no cloud, no analytics. The wireless stream uses **QR pairing with token authentication**, so only a PC you've paired can view your camera. For open networks you can still require pairing before anyone connects.
 
 **Does it stream audio too?**
 Not currently. Microphone streaming was removed in v1.4.1 because it was unreliable; CamDroid is video-only for now. Use your PC's microphone (or a dedicated mic) in Zoom / Teams / OBS.
@@ -159,6 +160,9 @@ On a good 5 GHz Wi-Fi or USB connection, typically well under 150 ms end-to-end 
 | Laggy stream after stop / start on the phone | Fixed in v1.4.2 (viewer-count reset + clean stream shutdown + sticky port) — the PC reconnects within ~2 s at full quality, no re-scan needed |
 | Phone preview goes black after rotating / opening settings | Fixed in v1.4.2 — the preview re-binds safely; the stream itself was never affected |
 | Color settings reset after reconnecting | Fixed in v1.4.2 — grading, effects and camera settings are saved per phone and restored automatically |
+| Laggy stream on the laptop hotspot | Fixed in v1.4.3 (TCP no-delay sockets, hotspot-aware QR with every PC address, proxy bypass for local subnets) — update **both** apps |
+| Stream looks squeezed / stretched / square | Fixed in v1.4.3 — the output is cropped to the selected shape (or blur-filled), never squeezed; pick the shape in Effects → Crop & framing |
+| 60 fps option stays at 30 fps | Fixed in v1.4.3 — the camera's AE frame-rate range is now set to the selected fps (hardware permitting) |
 | Stream freezes when minimized | Fixed in v1.2.0 — update both apps |
 | Camera stops when phone locks | Fixed in v1.3.0 (camera foreground-service type on Android 10). On Realme/OPPO/vivo/Xiaomi also allow background running + Auto-launch (phone app → Settings → Screen-off streaming) |
 | Low fps / heat | Use Minimal or Auto mode; lower resolution; exempt from battery optimization |
@@ -167,7 +171,7 @@ On a good 5 GHz Wi-Fi or USB connection, typically well under 150 ms end-to-end 
 ## Roadmap
 
 - macOS / Linux receiver
-- Wi-Fi Direct / hotspot fallback for networks that block mDNS
+- Wi-Fi Direct for networks that block mDNS (laptop-hotspot pairing already works via QR)
 - Multi-phone switching and dual-camera picture-in-picture
 - Play Store listing and winget package
 

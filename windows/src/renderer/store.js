@@ -35,7 +35,9 @@ export const DEFAULT_FX = {
   cropZoom: 1.5,      // 1..4
   cropX: 0.5,         // normalized source-space center (GL y-up)
   cropY: 0.5,
-  cropAspect: 'free', // free | 16:9 | 4:3 | 1:1
+  cropAspect: 'free', // free | 16:9 | 9:16 | 4:3 | 3:4 | 1:1 | 21:9
+  outAspect: '16:9',  // output/preview shape: auto | 16:9 | 9:16 | 4:3 | 3:4 | 1:1 | 21:9
+  fitMode: 'crop',    // crop = fill & crop to the output shape · blur = full feed + blurred bars
   vignette: 0,        // 0..1
   grain: 0,           // 0..1
   mirror: false,
@@ -86,7 +88,10 @@ export function applyPreset(name) {
   return { adj: { ...pipeline.adj }, fx: { ...pipeline.fx } };
 }
 
-const CROP_ASPECTS = { '16:9': 16 / 9, '4:3': 4 / 3, '1:1': 1 };
+const CROP_ASPECTS = { '16:9': 16 / 9, '9:16': 9 / 16, '4:3': 4 / 3, '3:4': 3 / 4, '1:1': 1, '21:9': 21 / 9 };
+
+/** Output aspect choices ('auto' follows the rotated source). */
+export const OUT_ASPECTS = { '16:9': 16 / 9, '9:16': 9 / 16, '4:3': 4 / 3, '3:4': 3 / 4, '1:1': 1, '21:9': 21 / 9 };
 
 /**
  * Crop region in source pixels for the current framing settings.
@@ -117,4 +122,40 @@ export function cropRegion(srcW, srcH, fx) {
 /** Effective rotation = user rotation + stream-carried rotation. */
 export function effRotate(fx) {
   return ((fx.rotate | 0) + (pipeline.streamRotate | 0)) % 4;
+}
+
+/**
+ * Output dimensions (virtual camera / recording) for the current framing.
+ * Manual crop: the crop window itself, rotated upright. Otherwise the largest
+ * rectangle of the selected output aspect inside the rotated source — the
+ * image is cropped or blur-filled to this shape, never squeezed.
+ */
+export function outputDims(srcW, srcH, fx) {
+  const rot = effRotate(fx);
+  const ew = rot % 2 ? srcH : srcW;
+  const eh = rot % 2 ? srcW : srcH;
+  let w, h;
+  if (fx.cropOn) {
+    const r = cropRegion(srcW, srcH, fx);
+    w = rot % 2 ? r.h : r.w;
+    h = rot % 2 ? r.w : r.h;
+  } else {
+    const a = OUT_ASPECTS[fx.outAspect] || ew / eh;
+    if (a >= ew / eh) { w = ew; h = ew / a; } else { h = eh; w = eh * a; }
+  }
+  w = Math.min(3840, Math.round(w)); h = Math.min(2160, Math.round(h));
+  w -= w % 2; h -= h % 2;
+  return { w: Math.max(64, w), h: Math.max(64, h) };
+}
+
+/** Aspect (w/h) the preview canvas should have for the current framing. */
+export function previewAspect(srcW, srcH, fx) {
+  const rot = effRotate(fx);
+  if (fx.cropOn) {
+    const r = cropRegion(srcW, srcH, fx);
+    return rot % 2 ? r.h / r.w : r.w / r.h;
+  }
+  const ew = rot % 2 ? srcH : srcW;
+  const eh = rot % 2 ? srcW : srcH;
+  return OUT_ASPECTS[fx.outAspect] || ew / eh;
 }

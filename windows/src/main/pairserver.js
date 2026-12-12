@@ -11,22 +11,28 @@ let secret = null;
 let onPaired = () => {};
 let expiry = null;
 
-/** Best private LAN IPv4 for the QR (skip virtual/WSL/loopback adapters). */
-function lanIp() {
+/**
+ * All private LAN IPv4 addresses of this PC, best first (Wi-Fi, Ethernet,
+ * hotspot). The QR carries every one of them so the phone can pair whichever
+ * network it is on — including the laptop's own hotspot (192.168.137.x).
+ */
+function lanIps() {
   const candidates = [];
   for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
-    if (/veth|wsl|virtual|vmware|hyper-v|loopback|bluetooth|tailscale|zerotier/i.test(name)) continue;
+    if (/veth|wsl|vmware|hyper-v|loopback|bluetooth|tailscale|zerotier/i.test(name)) continue;
     for (const a of addrs || []) {
       if (a.family !== 'IPv4' || a.internal) continue;
       const p = a.address.split('.').map(Number);
       const priv = p[0] === 10 || (p[0] === 192 && p[1] === 168) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31);
       if (!priv) continue;
-      const score = /wi-?fi|wlan|wireless/i.test(name) ? 0 : /ethernet|eth|en\d/i.test(name) ? 1 : 2;
+      const score = /wi-?fi|wlan|wireless/i.test(name) ? 0
+        : /ethernet|eth|en\d/i.test(name) ? 1
+        : /local area connection|wi-?fi direct|hotspot/i.test(name) ? 2 : 3;
       candidates.push({ score, address: a.address });
     }
   }
   candidates.sort((a, b) => a.score - b.score);
-  return candidates[0]?.address || null;
+  return [...new Set(candidates.map((c) => c.address))];
 }
 
 function stop() {
@@ -42,8 +48,9 @@ function stop() {
 function start(notify) {
   stop();
   onPaired = notify || (() => {});
-  const ip = lanIp();
-  if (!ip) return { ok: false, error: 'No local network found — connect the PC to Wi-Fi or Ethernet.' };
+  const ips = lanIps();
+  if (!ips.length) return { ok: false, error: 'No local network found — connect the PC to Wi-Fi or Ethernet, or turn on its hotspot.' };
+  const ip = ips[0];
   secret = crypto.randomBytes(12).toString('hex');
   return new Promise((resolve) => {
     const tryPort = (port) => {
@@ -87,7 +94,9 @@ function start(notify) {
         expiry = setTimeout(stop, 5 * 60 * 1000);
         resolve({
           ok: true, ip, port,
-          qrText: `camdroid://pc?ip=${ip}&port=${port}&secret=${secret}`
+          // ips= lists every PC address (phone tries each); ip= kept for
+          // older phone apps that only understand a single address.
+          qrText: `camdroid://pc?ip=${ip}&ips=${ips.join(',')}&port=${port}&secret=${secret}`
         });
       });
     };
@@ -95,4 +104,4 @@ function start(notify) {
   });
 }
 
-module.exports = { start, stop, lanIp };
+module.exports = { start, stop, lanIps };

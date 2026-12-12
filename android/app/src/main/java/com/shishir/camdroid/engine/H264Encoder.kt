@@ -21,6 +21,7 @@ class H264Encoder(
     width: Int,
     height: Int,
     fps: Int,
+    private val bitrateScale: Float = 1f,
     private val onFrame: (ByteArray, Long) -> Unit,
     private val onError: (String) -> Unit
 ) {
@@ -48,8 +49,8 @@ class H264Encoder(
             val name = list.findEncoderForFormat(format) ?: return false
             colorFormat = pickColorFormat(list, name)
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
-            val bitrate = (4_000_000L * w * h / (1280L * 720L))
-                .coerceIn(1_000_000L, 12_000_000L).toInt()
+            val base = 4_000_000L * w * h / (1280L * 720L)
+            val bitrate = (base * bitrateScale).toLong().coerceIn(500_000L, 12_000_000L).toInt()
             format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)

@@ -30,13 +30,32 @@ export default function UpdateBanner({ compact }) {
   };
 
   const pct = progress && progress.total ? Math.round((progress.received / progress.total) * 100) : null;
+  const mb = (n) => (n / 1048576).toFixed(1);
 
   if (compact) {
     return (
-      <button className="update-pill" onClick={download} disabled={busy} title={`Download CamDroid ${info.version}`}>
-        <Icon name="update" size={13} />
-        {busy ? (pct != null ? `${pct}%` : '…') : `Update ${info.version}`}
-      </button>
+      <>
+        <button className="update-pill" onClick={download} disabled={busy} title={`Download CamDroid ${info.version}`}>
+          <Icon name="update" size={13} />
+          {busy ? (pct != null ? `${pct}%` : '…') : `Update ${info.version}`}
+        </button>
+        {busy && (
+          <div className="update-progress-card" role="status">
+            <div className="upc-head">
+              <Icon name="update" size={14} />
+              <b>Downloading CamDroid {info.version}</b>
+            </div>
+            <div className="ub-bar"><div style={{ width: `${pct ?? 0}%` }} /></div>
+            <div className="upc-meta">
+              <span>{pct != null ? `${pct}%` : 'Starting…'}</span>
+              {progress && progress.total > 0 && (
+                <span>{mb(progress.received)} / {mb(progress.total)} MB</span>
+              )}
+            </div>
+            <div className="upc-note">The installer will ask before anything is installed.</div>
+          </div>
+        )}
+      </>
     );
   }
 
