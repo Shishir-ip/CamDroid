@@ -66,8 +66,12 @@ class CameraService : LifecycleService() {
                 this, NOTIF_ID, buildNotification(lastText), foregroundType()
             )
             acquireLocks()
-            CameraEngine.start(this, this)
             observeStats()
+        }
+        // (Re)start the engine whenever it is not running — covers a Start tap
+        // that races the previous stop, and retries after an init failure.
+        if (!CameraEngine.isRunning()) {
+            CameraEngine.start(this, this)
         }
         return START_STICKY
     }

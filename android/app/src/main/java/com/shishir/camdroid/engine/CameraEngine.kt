@@ -261,6 +261,7 @@ object CameraEngine {
         loadPrefs(ctx)
         applyEffective(false)
         running = true
+        clients.set(0)
         state.update {
             it.copy(
                 running = true, error = null, startedAt = System.currentTimeMillis(),
@@ -318,6 +319,7 @@ object CameraEngine {
             latestH264 = null
             h264Cond.signalAll()
         }
+        rotationByPts.clear()
         clients.set(0)
         synchronized(lagWindow) {
             lagWindow.clear()
@@ -333,8 +335,24 @@ object CameraEngine {
         Log.log("engine", "stopped")
     }
 
-    fun attachPreview(sp: Preview.SurfaceProvider?) {
+    // Identity-aware preview attach/detach. When the layout switches (rotation,
+    // settings navigation) the OLD PreviewView is released after the NEW one is
+    // already attached — a blind detach would null the new surface and leave the
+    // phone preview black forever while the stream keeps working. Only the view
+    // that is actually attached may detach itself.
+    private var previewOwner: Any? = null
+
+    fun attachPreview(view: Any, sp: Preview.SurfaceProvider) {
+        previewOwner = view
         surfaceProvider = sp
+        bindRetries = 0
+        if (running) mainHandler.post { bind() }
+    }
+
+    fun detachPreview(view: Any) {
+        if (previewOwner !== view) return // stale release from an old view — ignore
+        previewOwner = null
+        surfaceProvider = null
         if (running) mainHandler.post { bind() }
     }
 
@@ -871,7 +889,14 @@ object CameraEngine {
     fun latestFrame(): ByteArray? = frameLock.withLock { latestJpeg }
     fun frameId(): Long = frameLock.withLock { frameCounter }
     fun clientConnected() { clients.incrementAndGet(); state.update { it.copy(clients = clients.get()) } }
-    fun clientDisconnected() { clients.decrementAndGet(); state.update { it.copy(clients = clients.get()) } }
+    fun clientDisconnected() {
+        // Clamp at zero: a stream from the PREVIOUS session can close after stop()
+        // already reset the counter. Without the clamp the count goes negative and
+        // the next session's first viewer lands on 0 -> the analyzer skips encoding
+        // entirely (dead/laggy stream until the app process is restarted).
+        clients.updateAndGet { if (it > 0) it - 1 else 0 }
+        state.update { it.copy(clients = clients.get()) }
+    }
 
     /**
      * Called by MJPEG consumers after each frame: how long the frame waited
@@ -1075,17 +1100,19 @@ object CameraEngine {
     // ---------------------------------------------------------------- server
 
     private fun startServer() {
-        var port = 8765
-        while (port <= 8775) {
+        // Sticky port: reuse the last successful port first so the PC's saved
+        // address keeps working across stop/start cycles.
+        val preferred = appContext?.let { prefs(it).getInt("port", 8765) } ?: 8765
+        val ports = (listOf(preferred) + (8765..8775).toList()).distinct()
+        for (port in ports) {
             try {
                 val s = StreamServer(this, port)
                 s.start()
                 server = s
                 state.update { it.copy(port = port) }
+                appContext?.let { prefs(it).edit().putInt("port", port).apply() }
                 return
-            } catch (_: Exception) {
-                port++
-            }
+            } catch (_: Exception) {}
         }
         state.update { it.copy(error = "No free port (8765-8775)") }
     }
@@ -1103,6 +1130,7 @@ object CameraEngine {
         return JSONObject()
             .put("app", "CamDroid")
             .put("version", com.shishir.camdroid.BuildConfig.VERSION_NAME)
+            .put("deviceId", appContext?.let { Pairing.deviceId(it) } ?: "")
             .put("model", Build.MODEL)
             .put("device", Build.DEVICE)
             .put("android", Build.VERSION.RELEASE)

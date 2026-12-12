@@ -28,6 +28,17 @@ class StreamServer(private val engine: CameraEngine, port: Int) : NanoHTTPD(port
     private var windowStart = 0L
     private var blockedUntil = 0L
 
+    // Live stream bodies. Closed explicitly on stop() so a session from the
+    // previous run can never linger (and decrement the viewer counter) after
+    // the engine has already reset for the next run.
+    private val activeStreams = java.util.concurrent.CopyOnWriteArraySet<InputStream>()
+
+    override fun stop() {
+        for (s in activeStreams) { try { s.close() } catch (_: Exception) {} }
+        activeStreams.clear()
+        super.stop()
+    }
+
     override fun serve(session: IHTTPSession): Response {
         val uri = session.uri.trimEnd('/')
         if (session.method == Method.OPTIONS) {
@@ -50,10 +61,12 @@ class StreamServer(private val engine: CameraEngine, port: Int) : NanoHTTPD(port
                 }
                 uri == "/stream" -> {
                     engine.clientConnected()
+                    val body = MjpegStream(engine)
+                    activeStreams.add(body)
                     val resp = newChunkedResponse(
                         Response.Status.OK,
                         "multipart/x-mixed-replace; boundary=$BOUNDARY",
-                        MjpegStream(engine)
+                        body
                     )
                     resp.addHeader("Cache-Control", "no-store, no-cache, must-revalidate")
                     resp.addHeader("Pragma", "no-cache")
@@ -66,8 +79,10 @@ class StreamServer(private val engine: CameraEngine, port: Int) : NanoHTTPD(port
                         cors(newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE, MIME_PLAINTEXT, "codec is not h264"))
                     } else {
                         engine.clientConnected()
+                        val body = H264Stream(engine)
+                        activeStreams.add(body)
                         val resp = newChunkedResponse(
-                            Response.Status.OK, "application/octet-stream", H264Stream(engine)
+                            Response.Status.OK, "application/octet-stream", body
                         )
                         resp.addHeader("Cache-Control", "no-store, no-cache, must-revalidate")
                         cors(resp)
@@ -170,7 +185,7 @@ class StreamServer(private val engine: CameraEngine, port: Int) : NanoHTTPD(port
     }
 
     /** Blocking InputStream that emits one MJPEG part per fresh frame. */
-    private class MjpegStream(private val engine: CameraEngine) : InputStream() {
+    private inner class MjpegStream(private val engine: CameraEngine) : InputStream() {
         private var buf: ByteArray = EMPTY
         private var pos = 0
         private var lastId = -1L
@@ -215,11 +230,8 @@ class StreamServer(private val engine: CameraEngine, port: Int) : NanoHTTPD(port
 
         override fun close() {
             closed = true
+            activeStreams.remove(this)
             engine.clientDisconnected()
-        }
-
-        companion object {
-            val EMPTY = ByteArray(0)
         }
     }
 
@@ -227,8 +239,8 @@ class StreamServer(private val engine: CameraEngine, port: Int) : NanoHTTPD(port
      * Framed H.264: [0xCD][rotation 0..3][payload length, 4 bytes LE][Annex-B].
      * The encoder cannot rotate, so each frame carries the current rotation.
      */
-    private class H264Stream(private val engine: CameraEngine) : InputStream() {
-        private var buf: ByteArray = MjpegStream.EMPTY
+    private inner class H264Stream(private val engine: CameraEngine) : InputStream() {
+        private var buf: ByteArray = EMPTY
         private var pos = 0
         private var lastId = -1L
         private var closed = false
@@ -253,6 +265,9 @@ class StreamServer(private val engine: CameraEngine, port: Int) : NanoHTTPD(port
         private fun fill(): Boolean {
             while (!closed) {
                 if (!engine.isRunning()) return false
+                // Codec switched away from H.264: end this stream instead of
+                // holding a phantom viewer forever.
+                if (engine.state.value.codec != "h264") return false
                 val frame = engine.awaitH264Frame(lastId, 1000) ?: continue
                 lastId = engine.h264FrameId()
                 val rot = frame.second
@@ -273,11 +288,13 @@ class StreamServer(private val engine: CameraEngine, port: Int) : NanoHTTPD(port
 
         override fun close() {
             closed = true
+            activeStreams.remove(this)
             engine.clientDisconnected()
         }
     }
 
     companion object {
         const val BOUNDARY = "camdroidframe"
+        val EMPTY = ByteArray(0)
     }
 }

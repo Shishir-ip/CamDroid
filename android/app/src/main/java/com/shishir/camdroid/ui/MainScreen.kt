@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Brightness2
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.FlashlightOff
@@ -98,7 +99,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 @Composable
-fun MainScreen(onSettings: () -> Unit, update: UpdateInfo?, onDismissUpdate: () -> Unit) {
+fun MainScreen(onSettings: () -> Unit, update: UpdateInfo?, onDismissUpdate: () -> Unit, onScreenOff: () -> Unit) {
     val state by CameraEngine.state.collectAsState()
     val context = LocalContext.current
 
@@ -108,7 +109,8 @@ fun MainScreen(onSettings: () -> Unit, update: UpdateInfo?, onDismissUpdate: () 
             Row(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                 PreviewPane(
                     state,
-                    Modifier.weight(1.2f).fillMaxHeight().padding(vertical = 8.dp)
+                    Modifier.weight(1.2f).fillMaxHeight().padding(vertical = 8.dp),
+                    onScreenOff
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(
@@ -139,7 +141,7 @@ fun MainScreen(onSettings: () -> Unit, update: UpdateInfo?, onDismissUpdate: () 
                 TopBar(state, onSettings, onStop = { CameraService.stop(context) }, onStart = { CameraService.start(context) })
                 UpdateBanner(update, onSettings, onDismissUpdate)
                 Spacer(Modifier.height(12.dp))
-                PreviewPane(state, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                PreviewPane(state, Modifier.fillMaxWidth().aspectRatio(16f / 9f), onScreenOff)
                 Spacer(Modifier.height(12.dp))
                 StatsRow(state)
                 Spacer(Modifier.height(12.dp))
@@ -238,7 +240,7 @@ private fun UpdateBanner(update: UpdateInfo?, onSettings: () -> Unit, onDismiss:
 // ------------------------------------------------------------------ preview
 
 @Composable
-private fun PreviewPane(state: EngineState, modifier: Modifier) {
+private fun PreviewPane(state: EngineState, modifier: Modifier, onScreenOff: () -> Unit) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val qrScanning by CameraEngine.qrScanning.collectAsState()
@@ -266,11 +268,11 @@ private fun PreviewPane(state: EngineState, modifier: Modifier) {
                     PreviewView(ctx).apply {
                         scaleType = PreviewView.ScaleType.FILL_CENTER
                         previewView = this
-                        CameraEngine.attachPreview(surfaceProvider)
+                        CameraEngine.attachPreview(this, surfaceProvider)
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
-                onRelease = { CameraEngine.attachPreview(null) }
+                onRelease = { view -> CameraEngine.detachPreview(view) }
             )
             Box(
                 Modifier
@@ -312,6 +314,22 @@ private fun PreviewPane(state: EngineState, modifier: Modifier) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Surface(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onScreenOff()
+                    },
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.45f),
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.Brightness2, "Screen off (AMOLED) — keep streaming",
+                            tint = Color.White, modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
                 if (adminActive) {
                     Surface(
                         onClick = {

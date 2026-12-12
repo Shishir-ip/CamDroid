@@ -16,7 +16,7 @@ import PipView from './components/PipView.jsx';
 import UpdateBanner from './components/UpdateBanner.jsx';
 import { toast } from './components/toastBus.js';
 import { GlPipeline } from './pipeline/gl.js';
-import { startStream, fetchInfo, fetchInfoRetry, sendSet, lockPhone, setAuthToken, withToken, fetchPhoneLog } from './pipeline/mjpeg.js';
+import { startStream, fetchInfo, fetchInfoRetry, sendSet, lockPhone, setAuthToken, getAuthToken, withToken, fetchPhoneLog } from './pipeline/mjpeg.js';
 import { startH264, h264Supported } from './pipeline/h264.js';
 import { initVision, processFrame, consumeMask, onGesture, gesturesAvailable } from './pipeline/vision.js';
 import { loadLutFile } from './pipeline/lut.js';
@@ -31,7 +31,33 @@ const TABS = [
   { id: 'output', label: 'Output', icon: 'monitor' },
   { id: 'connect', label: 'Link', icon: 'wifi' }
 ];
-const PHONE_KEYS = ['preset', 'aspect', 'orientation', 'latencyMode', 'fpsTarget', 'quality', 'codec', 'focusMode', 'focusDistance', 'wbMode', 'wbTemp', 'antibanding'];
+const PHONE_KEYS = ['preset', 'aspect', 'orientation', 'latencyMode', 'fpsTarget', 'quality', 'codec', 'focusMode', 'focusDistance', 'wbMode', 'wbTemp', 'antibanding', 'exposure', 'zoom'];
+
+// Stable per-phone key: the phone reports a persistent deviceId, so profiles
+// and tokens survive Wi-Fi IP / port changes. Falls back to the address key
+// for older phone apps.
+const stableKeyOf = (info) => (info?.deviceId ? `phone:${info.deviceId}` : null);
+
+// Rebuild the phone-side settings object from a saved profile (codec is
+// negotiated separately by the stream loop).
+function phoneSetFromProfile(p) {
+  const obj = {};
+  if (!p) return obj;
+  if (p.preset) obj.preset = p.preset;
+  if (p.aspect) obj.aspect = p.aspect;
+  if (p.orientation) obj.orientation = p.orientation;
+  if (p.latencyMode) obj.mode = p.latencyMode;
+  if (p.fpsTarget) obj.fps = p.fpsTarget;
+  if (p.quality) obj.quality = p.quality;
+  if (p.wbMode) obj.wbMode = p.wbMode;
+  if (p.wbTemp) obj.wbTemp = p.wbTemp;
+  if (p.antibanding) obj.antibanding = p.antibanding;
+  if (p.focusMode) obj.focusMode = p.focusMode;
+  if (p.focusDistance !== undefined) obj.focusDistance = p.focusDistance;
+  if (p.exposure !== undefined) obj.exposure = p.exposure;
+  if (p.zoom) obj.zoom = p.zoom;
+  return obj;
+}
 
 export default function App() {
   const [settings, setSettings] = useState(null);
@@ -149,6 +175,7 @@ export default function App() {
   const applySnap = (s) => {
     pipeline.adj = { ...s.adj }; pipeline.fx = { ...s.fx };
     setAdjState({ ...s.adj }); setFxState({ ...s.fx }); setPresetState('Custom');
+    saveProfile(profileKey(), { adj: pipeline.adj, fx: pipeline.fx });
   };
   const undo = useCallback(() => {
     const h = histRef.current;
@@ -178,6 +205,11 @@ export default function App() {
     }, 700);
   }, []);
 
+  // Profile key for the live phone: stable deviceId when known, else address.
+  const profileKey = useCallback(() => {
+    return stableKeyOf(infoRef.current) || currentRef.current?.id || null;
+  }, []);
+
   // ---------------------------------------------------------------- connection
   const connect = useCallback(async (device) => {
     if (connectingRef.current) return;
@@ -187,8 +219,19 @@ export default function App() {
       const inf = await fetchInfoRetry(device.host, device.port, 3);
       if (inf.app !== 'CamDroid') throw new Error('not CamDroid');
       const key = `${device.host}:${device.port}`;
-      const hasToken = !!window.camdroid && (await window.camdroid.getSettings()).deviceTokens?.[key];
-      if (inf.pairingRequired && !hasToken && device.transport !== 'usb') {
+      const s0 = await window.camdroid.getSettings();
+      const stable = stableKeyOf(inf);
+      // Token may be stored under the address OR the phone's stable identity
+      // (covers DHCP IP changes since the last pairing).
+      let tok = s0.deviceTokens?.[key];
+      if (!tok && stable) tok = s0.deviceTokens?.[stable];
+      if (tok) {
+        setAuthToken(device.host, device.port, tok);
+        const tokens = { ...(s0.deviceTokens || {}), [key]: tok };
+        if (stable) tokens[stable] = tok;
+        patchSettings({ deviceTokens: tokens });
+      }
+      if (inf.pairingRequired && !tok && device.transport !== 'usb') {
         setPairTarget(device);
         setStatus('scanning');
         toast.warn('This phone needs pairing — scan the PC QR from the phone app, or enter its code');
@@ -199,24 +242,17 @@ export default function App() {
       patchSettings({ lastDevice: device.id, lastHost: device.host, lastPort: device.port });
       // version handshake
       if ((inf.protocol || 1) < 2) toast.warn('Phone app is outdated — update it for pairing and H.264');
-      // restore profile
+      // restore profile (stable identity first, then legacy address key)
       const s = await window.camdroid.getSettings();
-      const prof = s.deviceProfiles?.[device.id];
+      const prof = (stable && s.deviceProfiles?.[stable]) || s.deviceProfiles?.[device.id];
       if (prof) {
         if (prof.adj) { pipeline.adj = { ...DEFAULT_ADJ, ...prof.adj }; setAdjState({ ...pipeline.adj }); }
         if (prof.fx) { pipeline.fx = { ...DEFAULT_FX, ...prof.fx }; setFxState({ ...pipeline.fx }); }
         if (prof.preset) setPresetState(prof.preset);
-        if (prof.phone) {
-          const p = prof.phone;
-          const obj = {};
-          if (p.preset) obj.preset = p.preset;
-          if (p.aspect) obj.aspect = p.aspect;
-          if (p.orientation) obj.orientation = p.orientation;
-          if (p.latencyMode) obj.mode = p.latencyMode;
-          if (p.fpsTarget) obj.fps = p.fpsTarget;
-          if (p.quality) obj.quality = p.quality;
-          if (Object.keys(obj).length) sendSet(device.host, device.port, obj);
-        }
+        const obj = phoneSetFromProfile(prof.phone);
+        if (Object.keys(obj).length) sendSet(device.host, device.port, obj);
+        // Migrate a legacy address-keyed profile onto the stable identity.
+        if (stable && !s.deviceProfiles?.[stable]) saveProfile(stable, prof);
       }
     } catch {
       toast.error('Could not reach that device — run Diagnostics in the Link tab');
@@ -224,7 +260,7 @@ export default function App() {
     } finally {
       connectingRef.current = false;
     }
-  }, []);
+  }, [saveProfile]);
 
   const disconnect = useCallback(() => {
     setCurrent(null); setInfo(null); setStatus('scanning');
@@ -258,14 +294,15 @@ export default function App() {
     const host = settings.lastHost, port = settings.lastPort;
     (async () => {
       try {
-        const inf = await fetchInfo(host, port, 3000);
+        // Quick probe first so an offline phone doesn't raise a startup error.
+        const inf = await fetchInfo(host, port, 2000);
         if (inf.app !== 'CamDroid') return;
-        if (inf.pairingRequired && !settings.deviceTokens?.[`${host}:${port}`]) return;
-        setCurrent((cur) => cur || { id: `wifi:${host}:${port}`, name: inf.model || 'CamDroid phone', host, port, transport: 'wifi' });
-        setInfo(inf);
+        // Full connect path: restores the saved color profile and phone
+        // settings, so reopening the PC app remembers everything.
+        connect({ id: `wifi:${host}:${port}`, name: inf.model || 'CamDroid phone', host, port, transport: 'wifi' });
       } catch {}
     })();
-  }, [settings]);
+  }, [settings, connect]);
 
   // ---------------------------------------------------------------- frame handling
   const pushVcam = useCallback((bmp) => {
@@ -337,7 +374,7 @@ export default function App() {
     if (!current) return;
     const ctrl = new AbortController();
     let cancelled = false;
-    let delayMs = 800;
+    let delayMs = 600;
     const useH264 = codec === 'h264' && h264Supported();
     let fellBack = false;
     let h264Fails = 0;
@@ -347,12 +384,18 @@ export default function App() {
           // Keep the phone's encoder in sync with what this PC consumes:
           // MJPEG viewers must force codec=mjpeg, otherwise the phone (in
           // H.264 mode) only publishes 2 fps snapshot JPEGs -> heavy stutter.
-          await sendSet(current.host, current.port, { codec: useH264 ? 'h264' : 'mjpeg' });
+          // Also re-apply the saved phone settings (WB, exposure, zoom, …) so
+          // a stop/start on the phone comes back exactly as it was.
+          const s = await window.camdroid.getSettings().catch(() => null);
+          const pk = stableKeyOf(infoRef.current) || current.id;
+          const saved = s?.deviceProfiles?.[pk]?.phone || s?.deviceProfiles?.[current.id]?.phone;
+          const setObj = { ...phoneSetFromProfile(saved), codec: useH264 ? 'h264' : 'mjpeg' };
+          await sendSet(current.host, current.port, setObj);
           if (cancelled) break;
           if (useH264) {
             pipeline.streamRotate = 0;
             await startH264(current.host, current.port, {
-              onOpen: () => { h264Fails = 0; setStatus('live'); delayMs = 800; },
+              onOpen: () => { h264Fails = 0; setStatus('live'); delayMs = 600; },
               onFrame: (bmp, rot) => { pipeline.streamRotate = rot; handleBitmapRef.current(bmp, performance.now()); },
               onError: (msg) => {
                 if (fellBack) return;
@@ -383,7 +426,7 @@ export default function App() {
               decoding = false;
             };
             await startStream(withToken(`http://${current.host}:${current.port}/stream`, current.host, current.port), {
-              onOpen: () => { setStatus('live'); delayMs = 800; },
+              onOpen: () => { setStatus('live'); delayMs = 600; },
               onFrame: (jpeg) => { latest = jpeg; drain(); }
             }, ctrl.signal);
           }
@@ -401,15 +444,25 @@ export default function App() {
         }
         setStatus('reconnecting');
         await sleep(delayMs);
-        delayMs = Math.min(delayMs * 2, 5000);
+        // Cap the backoff low so a phone that was stopped and started again is
+        // picked up within ~2s instead of waiting out a long 5s retry window.
+        delayMs = Math.min(delayMs * 2, 2000);
       }
     })();
     return () => { cancelled = true; ctrl.abort(); };
   }, [current?.id, current?.host, current?.port, codec]);
 
   useEffect(() => {
-    const updated = devices.find((d) => d.id === current?.id);
-    if (updated && (updated.host !== current.host || updated.port !== current.port)) setCurrent(updated);
+    if (!current) return;
+    const exact = devices.find((d) => d.id === current.id);
+    // Same phone, new port (server restarted on a different port): follow it.
+    const byHost = current.transport === 'wifi'
+      ? devices.find((d) => d.transport === 'wifi' && d.host === current.host)
+      : null;
+    const updated = exact || byHost;
+    if (updated && (updated.host !== current.host || updated.port !== current.port || updated.id !== current.id)) {
+      setCurrent(updated);
+    }
   }, [devices, current]);
 
   // phone info polling + RTT + profile capture
@@ -424,9 +477,19 @@ export default function App() {
       setInfo(inf);
       const phone = {};
       for (const k of PHONE_KEYS) if (inf[k] !== undefined) phone[k] = inf[k];
-      saveProfile(d.id, { phone });
+      saveProfile(profileKey(), { phone, name: inf.model });
+      // Remember the pairing token under the phone's stable identity too, so
+      // an IP change never forces re-pairing.
+      const stable = stableKeyOf(inf);
+      const tok = getAuthToken(d.host, d.port);
+      if (stable && tok) {
+        const s = await window.camdroid.getSettings();
+        if (s.deviceTokens?.[stable] !== tok) {
+          patchSettings({ deviceTokens: { ...(s.deviceTokens || {}), [stable]: tok } });
+        }
+      }
     } catch {}
-  }, [saveProfile]);
+  }, [saveProfile, profileKey]);
 
   useEffect(() => {
     if (!current) return;
@@ -549,7 +612,7 @@ export default function App() {
     pipeline.adj = { ...pipeline.adj, ...patch };
     setAdjState({ ...pipeline.adj });
     pushHistory();
-    saveProfile(currentRef.current?.id, { adj: pipeline.adj });
+    saveProfile(profileKey(), { adj: pipeline.adj });
   };
   const setFx = (patch) => {
     if (patch.cropOn === true) patch = { ...patch, faceZoom: false };
@@ -557,14 +620,14 @@ export default function App() {
     pipeline.fx = { ...pipeline.fx, ...patch };
     setFxState({ ...pipeline.fx });
     pushHistory();
-    saveProfile(currentRef.current?.id, { fx: pipeline.fx });
+    saveProfile(profileKey(), { fx: pipeline.fx });
   };
   const setPreset = (name) => {
     if (name === 'Custom') { setPresetState('Custom'); return; }
     const { adj: a, fx: f } = applyPreset(name);
     setAdjState(a); setFxState(f); setPresetState(name);
     pushHistory();
-    saveProfile(currentRef.current?.id, { adj: a, fx: f, preset: name });
+    saveProfile(profileKey(), { adj: a, fx: f, preset: name });
   };
 
   // ---------------------------------------------------------------- virtual camera
@@ -764,6 +827,7 @@ export default function App() {
     pipeline.adj = { ...DEFAULT_ADJ, ...p.adj }; pipeline.fx = { ...DEFAULT_FX, ...p.fx };
     setAdjState({ ...pipeline.adj }); setFxState({ ...pipeline.fx }); setPresetState(p.name);
     pushHistory();
+    saveProfile(profileKey(), { adj: pipeline.adj, fx: pipeline.fx, preset: p.name });
   };
   const onDeleteLook = (name) => {
     const next = userPresets.filter((p) => p.name !== name);

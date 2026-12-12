@@ -37,6 +37,21 @@ object Pairing {
         return prefs(ctx).getString("token", "") ?: ""
     }
 
+    /**
+     * Stable identity of this phone (persisted UUID). Lets the PC remember the
+     * phone — its pairing token and color/profile settings — even when the
+     * Wi-Fi IP or port changes between sessions.
+     */
+    fun deviceId(ctx: Context): String {
+        val p = prefs(ctx)
+        var id = p.getString("deviceId", null)
+        if (id.isNullOrEmpty()) {
+            id = java.util.UUID.randomUUID().toString()
+            p.edit().putString("deviceId", id).apply()
+        }
+        return id
+    }
+
     fun code(ctx: Context): String {
         get(ctx)
         return prefs(ctx).getString("code", "") ?: ""

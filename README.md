@@ -29,6 +29,7 @@ CamDroid is a free, open-source **phone-as-webcam** app: a minimal Android app s
 - 🔳 **QR pairing** — the PC shows a QR code; scan it with the phone app and both connect automatically
 - 🔐 **Pairing / PIN protection** for the wireless stream — only paired PCs can view your camera
 - 🔁 Auto-reconnect to your last phone whenever it appears, with connection **diagnostics** that tell you *why* a link failed (Wi-Fi off, different subnet, firewall)
+- 🧠 **Remembers your phone** — pair once; stop/start the stream or change Wi-Fi and it reconnects automatically with the same quality, no re-scanning. Your color grading, effects and camera settings are saved per phone and restored on every connect
 
 **Video & camera control (from the PC)**
 - 🎥 Every phone lens: ultra-wide, main, telephoto, front
@@ -54,6 +55,7 @@ CamDroid is a free, open-source **phone-as-webcam** app: a minimal Android app s
 
 **Android**
 - 🔒 Real screen-lock button — turn the screen off while the camera keeps streaming (foreground service + wake/Wi-Fi locks)
+- 🌑 **AMOLED screen-off mode** — one tap makes the display pure black at minimum brightness (looks off, saves battery on AMOLED) while the stream keeps running; tap anywhere to wake
 - 🌡️ Heat management: encoding pauses when nobody is watching; Auto mode reacts to thermal status
 - 🔋 Quick Settings tile, auto-start on USB plug-in, battery-optimization exemption helper
 - 📱 Simple by design: the phone shows preview, connection info and live status — everything else is controlled from the PC
@@ -126,7 +128,7 @@ Yes — CamDroid is a free, open-source alternative to DroidCam, Iriun Webcam an
 Any app that accepts a webcam: Zoom, Microsoft Teams, Discord, Skype, OBS Studio, Chrome, Edge, Firefox, Windows Camera, and more. On Windows 11 it uses the native Media Foundation virtual-camera API; on Windows 10 a DirectShow filter covers legacy apps.
 
 **Does it work with the phone screen off / locked?**
-Yes. A camera-type foreground service with wake and Wi-Fi locks keeps the camera streaming, and the lock button turns the screen off for real (not a black overlay). If frames stall, CamDroid re-binds the camera automatically and resumes as soon as the screen wakes. On Realme / OPPO / OnePlus / vivo / Xiaomi phones the OEM battery policy can still freeze the camera with the screen off — open **Settings → Screen-off streaming** in the phone app, allow background running, enable **Auto-launch** for CamDroid, and lock it in the recent-apps screen.
+Yes. A camera-type foreground service with wake and Wi-Fi locks keeps the camera streaming, and the lock button turns the screen off for real (not a black overlay). There is also an **AMOLED screen-off mode** (moon button on the preview): pure black at minimum brightness that looks and feels off while streaming — tap anywhere to wake. If frames stall, CamDroid re-binds the camera automatically and resumes as soon as the screen wakes. On Realme / OPPO / OnePlus / vivo / Xiaomi phones the OEM battery policy can still freeze the camera with the screen off — open **Settings → Screen-off streaming** in the phone app, allow background running, enable **Auto-launch** for CamDroid, and lock it in the recent-apps screen.
 
 **Why does my phone get warm?**
 Continuous camera + encoding is CPU-heavy. Switch the codec to **H.264** (hardware encoder — much cooler), use **Minimal** or **Auto** latency mode, lower the resolution preset, and keep the phone plugged in. Encoding automatically pauses when no viewer is connected.
@@ -153,7 +155,10 @@ On a good 5 GHz Wi-Fi or USB connection, typically well under 150 ms end-to-end 
 | CamDroid not in the camera list | Enable it in the Output tab; approve the one-time UAC prompt (Windows 11); restart the target app |
 | Phone not discovered / "could not reach device" | Make sure the phone's Wi-Fi is on and on the same network. v1.3.1 keeps the discovery record registered continuously (no more drop-outs) and the PC retries with the last known address. Or use USB / manual IP |
 | Stopped the stream and can't restart | Fixed in v1.3.1 — the phone's stop button is now a stop/start toggle, with a Start button on the preview |
-| Stream flickers / lags / stutters | Fixed in v1.4.1 (frame pacing + H.264 timestamp sync) — update **both** apps to 1.4.1 |
+| Stream flickers / lags / stutters | Fixed in v1.4.1 (frame pacing + H.264 timestamp sync) — update **both** apps to the latest |
+| Laggy stream after stop / start on the phone | Fixed in v1.4.2 (viewer-count reset + clean stream shutdown + sticky port) — the PC reconnects within ~2 s at full quality, no re-scan needed |
+| Phone preview goes black after rotating / opening settings | Fixed in v1.4.2 — the preview re-binds safely; the stream itself was never affected |
+| Color settings reset after reconnecting | Fixed in v1.4.2 — grading, effects and camera settings are saved per phone and restored automatically |
 | Stream freezes when minimized | Fixed in v1.2.0 — update both apps |
 | Camera stops when phone locks | Fixed in v1.3.0 (camera foreground-service type on Android 10). On Realme/OPPO/vivo/Xiaomi also allow background running + Auto-launch (phone app → Settings → Screen-off streaming) |
 | Low fps / heat | Use Minimal or Auto mode; lower resolution; exempt from battery optimization |
